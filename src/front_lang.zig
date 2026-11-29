@@ -131,6 +131,11 @@ pub fn withFrontLanguage(
         try item.str("shortCode", code);
         // 切到**默认语言**时地址不带前缀（`/category/guanyu`），切到其它语言才加 `/en`；
         // 这样点一下语言按钮，地址栏的变化正好符合「默认语言省略前缀」的习惯。
+        //
+        // ★ 注意（2026-11-29）：**站点如果按 Cookie 改写不带前缀的地址**（HaiLinXCom 就是这样），
+        // 默认语言那一档必须额外带 `?lang=<短码>`，否则点「简体中文」会被 Cookie 立刻弹回英文。
+        // 这里没有统一加：Pek.ZTools 之类的站点没有 Cookie 协商，加了只会让链接多一个无用参数。
+        // 需要时由站点自己的切换器生成（见 HaiLinXCom `src/site.zig` 的 switch_url）。
         const target_prefix = try langPrefixForRow(store, arena, row.id, row.code);
         try item.str("url", try std.fmt.allocPrint(arena, "{s}{s}", .{ target_prefix, bare_path }));
         try item.boolean("current", row.id == culture_id);
