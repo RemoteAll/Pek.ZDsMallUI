@@ -414,7 +414,11 @@ fn collectLinux(allocator: std.mem.Allocator, io: std.Io) Snapshot {
                 count += 1;
             }
             if (count > 21) {
-                out.pid = std.fmt.parseInt(u32, fields[0], 10) catch 0;
+                // ★ 必须是 `currentPid()`：`rest` 是从 `)` 之后切出来的，
+                //   `fields[0]` 是 **state 字符**（S/R/D…），`parseInt` 必失败得到 0。
+                //   pid 为 0 会让 `HomeController` 的 `instance_ok`（pid 必须与实例记录一致）永假，
+                //   表现就是「累计启动 / 启动时间」永远显示「—」。
+                out.pid = currentPid();
                 const utime = std.fmt.parseInt(u64, fields[11], 10) catch 0;
                 const stime = std.fmt.parseInt(u64, fields[12], 10) catch 0;
                 out.threads = std.fmt.parseInt(u32, fields[17], 10) catch 0;
@@ -475,7 +479,14 @@ fn countDirEntries(io: std.Io, path: []const u8) u64 {
 
 test "sysinfo：采集到的字段自洽（pid 非 0、内存非 0）" {
     const snap = collect(std.testing.allocator, std.testing.io);
-    if (!snap.ok) return; // 无权限的环境跳过
+    if (!snap.ok) {
+        // ★ 以前这里直接 `return`（静默跳过），于是 Linux 上采集**永远失败**也没人发现：
+        //   2026-12-09 线上「服务状态」卡 CPU/内存/运行时长恒为 0。
+        //   现在只允许「本实现未覆盖的平台」跳过；Windows / Linux 采集不到就是失败。
+        if (comptime builtin.os.tag != .windows and builtin.os.tag != .linux) return;
+        std.debug.print("[sysinfo] 采集失败：ok={any} pid={d} rss={d} threads={d}\n", .{ snap.ok, snap.pid, snap.rss_bytes, snap.threads });
+        return error.TestUnexpectedResult;
+    }
     try std.testing.expect(snap.pid != 0);
     try std.testing.expect(snap.rss_bytes > 0);
 }

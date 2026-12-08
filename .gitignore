@@ -9,6 +9,9 @@ zig-pkg/
 # 回归/冒烟产物
 artifacts/
 
+# 测试运行期日志（`zig build test` 会真的初始化 logger 并把行写进 Log/）
+Log/
+
 # 运行期资源（业务系统自行部署；第三方前端资产由 tools/sync-wwwroot.ps1 同步）
 /wwwroot/
 

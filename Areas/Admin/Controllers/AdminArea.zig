@@ -957,8 +957,12 @@ pub fn renderView(
     return switch (self.views.render(c.arena, self.areaName(), controller, view, decorated)) {
         .html => |html| blk: {
             const finished = nowMillis();
-            const calc_ms = if (request_started_ms > 0) render_started - request_started_ms else 0;
-            break :blk .{ .response = adminHtml(c.arena, try injectTimings(c.arena, html, calc_ms, finished - render_started)) };
+            // 起点必须真实属于本次请求：>0、不晚于渲染开始、且不超过 60 秒。
+            // 否则（业务控制器没打点 / 上次请求残留）宁可不报，也不要报一个假的「计算 N 毫秒」。
+            const span = render_started - request_started_ms;
+            const calc_ms: i64 = if (request_started_ms > 0 and span >= 0 and span <= 60_000) span else -1;
+            const render_ms: i64 = @max(finished - render_started, 0);
+            break :blk .{ .response = adminHtml(c.arena, try injectTimings(c.arena, html, calc_ms, render_ms)) };
         },
         .fail => |message| blk: {
             zzig.Logger.err("[ZDsMallUI] {s}", .{message});
@@ -993,10 +997,20 @@ fn nowMillis() i64 {
 /// 一个请求，用 threadlocal 不侵入框架的 `Ctx` 结构，也不会有跨请求串号。
 threadlocal var request_started_ms: i64 = 0;
 
+/// **业务控制器请务必在守卫第一行调用它**（与库内 `guarded` 同口径）。
+///
+/// 2026-12-09 踩过：项目自己的控制器（`Areas/{Area}/Controllers/*`）有一套本地 `guard`，
+/// 不走库的 `guarded` → threadlocal 里留的是**上一次走库守卫的请求**的起点，
+/// 于是后台底部显示「计算 76366 ms」且刷新还变（看着像累加），其实是隔了快一分钟的旧起点。
+pub fn markRequestStart() void {
+    request_started_ms = nowMillis();
+}
+
 /// 把 layout 里的 `<!--calc-ms-->` / `<!--render-ms-->` 占位换成实际毫秒数
 /// （用占位符才能分别量到「计算」与「渲染」本身）。
 fn injectTimings(arena: std.mem.Allocator, html: []const u8, calc_ms: i64, render_ms: i64) ![]const u8 {
-    const calc_text = try std.fmt.allocPrint(arena, "{d}", .{calc_ms});
+    // 负数 = 计时起点不可信（业务控制器没打点），显示「—」而不是一个荒谬的大数字。
+    const calc_text = if (calc_ms < 0) "—" else try std.fmt.allocPrint(arena, "{d}", .{calc_ms});
     const render_text = try std.fmt.allocPrint(arena, "{d}", .{render_ms});
     var out = html;
     out = try replaceOnce(arena, out, "<!--calc-ms-->", calc_text);
