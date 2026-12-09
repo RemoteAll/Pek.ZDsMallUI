@@ -887,7 +887,7 @@ pub const AdminArea = struct {
         return struct {
             fn call(raw: ?*anyopaque, c: *router.Ctx) anyerror!controller_mod.ActionResult {
                 // 后台页「计算」耗时的起点：守卫一进来就开始计时（含区域校验 / RBAC / 取数）
-                request_started_ms = nowMillis();
+                markRequestStart(c);
                 const self = castSelf(raw);
                 // ★ 请求级串行化：共享长连接（`session`）不可并发使用 —— 控制器动作、
                 //   菜单构建（`menuGroups`）都复用它，两个请求同时查表会互相 `resetResults`，
@@ -941,28 +941,43 @@ pub fn renderView(
     if (!already_locked) self.session_mutex.lockUncancelable(self.io);
     defer if (!already_locked) self.session_mutex.unlock(self.io);
 
-    // 页面底部「服务端耗时」：分两段量。
+    // 页面底部「服务端耗时」：分**三段**量，三段在**同一请求内严格串行、首尾相接，不存在并行**。
     //
-    // - **计算**：从守卫（区域校验 / RBAC）进入控制器到准备开始渲染，
-    //   包含鉴权、取数与模型装配；
-    // - **渲染**：视图模板渲染自身。
+    //   ── 总计 = 计算 + 渲染 ──
+    //   计算：控制器入口（`guarded` / `markRequestStart`）→ 模板开始渲染前，
+    //         含守卫鉴权（RBAC）、读库取数、模型装配、语言包与构建信息注入、等会话锁的时间；
+    //   渲染：`views.render` 纯模板渲染（不取数、不装配）；
+    //   总计：控制器入口 → HTML 生成完毕。
     //
-    // 两段分开量是为了区分「数据慢」还是「模板慢」；放模板占位注释里而7不是正文，
-    // 这样不影响页面观感（前台风扇页同口径）。
-    const render_started = nowMillis();
+    // 为什么不把「总计」直接省略成「两者相加」：相加是**推导值**，单独量出来才能发现
+    // 「两个分项都对、但总耗时明显更大」的隐性开销（例如锁等待跨到两段之外）。
+    //
+    // ★ HTTP 报文解析与响应写回不在这三段里（那部分在框架层）。要全链路耗时需框架打点，
+    //   这里刻意不为此侵入框架：后台关心的是「控制器慢」还是「模板慢」。
+    //
+    // ★ 2026-12-09 改**微秒**精度 —— 毫秒精度下登录页这种简单页永远是「计算 0 ms · 渲染 1 ms」，
+    //   看起来像没测（用户质疑过）。现在 <1ms 显示 µs，≥1ms 显示一位小数的 ms。
+    //
+    // ★ 2026-12-09 二次修正：`withLanguage` / `withBuildInfo` 原本在 `render_started` **之后**，
+    //   于是「语言包装配」（后台页主要开销之一，`buildLangObject`）被算进了「渲染」——
+    //   用户问「渲染为什么这么久」时会指错方向。现在它们属于计算段，渲染段只剩模板本身。
     // 与用户语言相关的装配统一放这里：所有后台页面的 `@Model.lang.*` 都能用
     const localized = withLanguage(self, c.arena, currentUser(c), model) catch model;
     // 构建信息（程序版本 / Zig 版本）无条件注入：后台底部要展示，且与是否启用多语言无关
     const decorated = withBuildInfo(self, c.arena, localized) catch localized;
+    const render_started = nowMicros();
     return switch (self.views.render(c.arena, self.areaName(), controller, view, decorated)) {
         .html => |html| blk: {
-            const finished = nowMillis();
+            const finished = nowMicros();
             // 起点必须真实属于本次请求：>0、不晚于渲染开始、且不超过 60 秒。
-            // 否则（业务控制器没打点 / 上次请求残留）宁可不报，也不要报一个假的「计算 N 毫秒」。
-            const span = render_started - request_started_ms;
-            const calc_ms: i64 = if (request_started_ms > 0 and span >= 0 and span <= 60_000) span else -1;
-            const render_ms: i64 = @max(finished - render_started, 0);
-            break :blk .{ .response = adminHtml(c.arena, try injectTimings(c.arena, html, calc_ms, render_ms)) };
+            // 否则（业务控制器没打点）宁可不报，也不要报一个假的「计算 N 毫秒」。
+            const started_us = requestStartUs(c);
+            const total_raw = finished - started_us;
+            const valid = started_us > 0 and total_raw >= 0 and total_raw <= 60_000_000;
+            const total_us: i64 = if (valid) total_raw else -1;
+            const calc_us: i64 = if (valid) render_started - started_us else -1;
+            const render_us: i64 = @max(finished - render_started, 0);
+            break :blk .{ .response = adminHtml(c.arena, try injectTimings(c.arena, html, total_us, calc_us, render_us)) };
         },
         .fail => |message| blk: {
             zzig.Logger.err("[ZDsMallUI] {s}", .{message});
@@ -986,36 +1001,101 @@ fn adminHtml(arena: std.mem.Allocator, html: []const u8) router.Response {
     return resp;
 }
 
-/// 当前时刻（毫秒）。Zig 0.17 把 `std.time.*Timestamp` 都移除了，统一走 zzig 的兼容层。
-fn nowMillis() i64 {
-    return @intCast(@divTrunc(zzig.compat.nanoTimestamp(), 1_000_000));
+/// 当前时刻（微秒）。Zig 0.17 把 `std.time.*Timestamp` 都移除了，统一走 zzig 的兼容层。
+fn nowMicros() i64 {
+    return @intCast(@divTrunc(zzig.compat.nanoTimestamp(), 1_000));
 }
 
-/// 本次请求的起点（由 `guarded` 写入）。0 表示未知（非后台页 / 未经守卫）。
+/// 本次请求的起点存放在**请求级** `ctx.state`（键见 [`STATE_REQ_START`]）。
 ///
-/// 用 threadlocal 而不是塞进 `Ctx`：zzig 是 thread-per-connection，一个线程同一时刻只跑
-/// 一个请求，用 threadlocal 不侵入框架的 `Ctx` 结构，也不会有跨请求串号。
-threadlocal var request_started_ms: i64 = 0;
+/// ★ 2026-12-09 踩过：原来用 threadlocal 存，实测 dashbord 页恒显示「总计 — · 计算 —」。
+/// 原因：zio 的协程在 `await`（数据库/文件 IO）后**可能换到另一个工作线程继续执行**，
+/// threadlocal 不跟着走 → `renderView` 读到的是新线程上的 0。改用请求级 state 后稳定。
+const STATE_REQ_START = "admin_req_start_us";
 
 /// **业务控制器请务必在守卫第一行调用它**（与库内 `guarded` 同口径）。
 ///
 /// 2026-12-09 踩过：项目自己的控制器（`Areas/{Area}/Controllers/*`）有一套本地 `guard`，
-/// 不走库的 `guarded` → threadlocal 里留的是**上一次走库守卫的请求**的起点，
-/// 于是后台底部显示「计算 76366 ms」且刷新还变（看着像累加），其实是隔了快一分钟的旧起点。
-pub fn markRequestStart() void {
-    request_started_ms = nowMillis();
+/// 不走库的 `guarded` → 没打点，页面底部只能显示「—」。
+pub fn markRequestStart(c: *router.Ctx) void {
+    const text = std.fmt.allocPrint(c.arena, "{d}", .{nowMicros()}) catch return;
+    c.setState(STATE_REQ_START, text) catch {};
 }
 
-/// 把 layout 里的 `<!--calc-ms-->` / `<!--render-ms-->` 占位换成实际毫秒数
-/// （用占位符才能分别量到「计算」与「渲染」本身）。
-fn injectTimings(arena: std.mem.Allocator, html: []const u8, calc_ms: i64, render_ms: i64) ![]const u8 {
-    // 负数 = 计时起点不可信（业务控制器没打点），显示「—」而不是一个荒谬的大数字。
-    const calc_text = if (calc_ms < 0) "—" else try std.fmt.allocPrint(arena, "{d}", .{calc_ms});
-    const render_text = try std.fmt.allocPrint(arena, "{d}", .{render_ms});
+/// 读本次请求的起点（微秒）；没有打点或值非法时返回 0。
+fn requestStartUs(c: *const router.Ctx) i64 {
+    const text = c.stateValue(STATE_REQ_START) orelse return 0;
+    return std.fmt.parseInt(i64, text, 10) catch 0;
+}
+
+/// layout 里的耗时占位（单占位：一次扫描 + 一次拷贝就能填完三段）。
+const TIMING_SLOT = "<!--timing-->";
+
+/// 页面底部「服务端耗时」角标：把 layout 里的 `<!--timing-->` 换成「总计 X · 计算 Y · 渲染 Z」。
+///
+/// ★ 性能（2026-12-09，用户问「这些统计本身会不会影响性能」）—— 实测（ReleaseFast，100 KB 页面，2000 次均）：
+///   | 实现 | 每次开销 |
+///   |---|---|
+///   | 最初：3 个占位各做一次 `replaceOnce`（3 遍扫描 + 3 份全量副本 + 3 次 `allocPrint`） | ≈ 2144 µs |
+///   | 中间：3 个占位单次拼接（3 遍扫描 + 1 份副本） | ≈ 72 µs |
+///   | 现在：**1 个占位 + 尾部窗口命中**（扫 8 KB + 1 份副本，格式化走栈缓冲零堆分配） | ≈ 4.6 µs |
+/// 开销与**页面大小成正比**，所以占位个数、扫描范围和堆分配次数都要压到最低 ——
+/// 对 0.1 ms 量级的后台页，2 ms 的统计开销是不可接受的。
+/// 数字复现：`zig build test -Doptimize=ReleaseFast`（用例「bench：耗时占位替换」）。
+/// 真正的「零成本」开关：不想要这个角标就把 layout 里的 `<!--timing-->` 删掉，
+/// 注入器扫不到占位就直接返回原串（不分配、不拷贝）。
+fn injectTimings(arena: std.mem.Allocator, html: []const u8, total_us: i64, calc_us: i64, render_us: i64) ![]const u8 {
+    var b_total: [32]u8 = undefined;
+    var b_calc: [32]u8 = undefined;
+    var b_render: [32]u8 = undefined;
+    const total_text = formatDuration(&b_total, total_us);
+    const calc_text = formatDuration(&b_calc, calc_us);
+    const render_text = formatDuration(&b_render, render_us);
+
+    // 新版 layout：单占位 → 一次扫描 + 一次拼接。
+    // 占位在 layout 尾部，所以先只扫**尾部 8 KB**；没命中再退回全页扫描
+    // （自定义 layout 把占位放别处也不会坏，只是慢一点）。
+    const tail_window: usize = 8 * 1024;
+    const tail_from: usize = if (html.len > tail_window) html.len - tail_window else 0;
+    const slot_pos = std.mem.indexOfPos(u8, html, tail_from, TIMING_SLOT) orelse
+        (std.mem.indexOf(u8, html, TIMING_SLOT) orelse return injectTimingsLegacy(arena, html, total_text, calc_text, render_text));
+    var buf: [128]u8 = undefined;
+    const text = std.fmt.bufPrint(
+        &buf,
+        "总计 {s} · 计算 {s} · 渲染 {s}",
+        .{ total_text, calc_text, render_text },
+    ) catch return html;
+    return spliceOnce(arena, html, slot_pos, TIMING_SLOT.len, text);
+}
+
+/// 旧版 layout（三个占位）兼容路径：都没命中就原样返回（不套 layout 的页面零开销）。
+fn injectTimingsLegacy(arena: std.mem.Allocator, html: []const u8, total_text: []const u8, calc_text: []const u8, render_text: []const u8) ![]const u8 {
+    if (std.mem.indexOf(u8, html, "<!--calc-ms-->") == null and
+        std.mem.indexOf(u8, html, "<!--total-ms-->") == null and
+        std.mem.indexOf(u8, html, "<!--render-ms-->") == null) return html;
     var out = html;
+    out = try replaceOnce(arena, out, "<!--total-ms-->", total_text);
     out = try replaceOnce(arena, out, "<!--calc-ms-->", calc_text);
     out = try replaceOnce(arena, out, "<!--render-ms-->", render_text);
     return out;
+}
+
+/// 用 `text` 替掉 `html[pos..pos+len]`：**单次分配 + 三段 memcpy**（不重复整页扫描）。
+fn spliceOnce(arena: std.mem.Allocator, html: []const u8, pos: usize, len: usize, text: []const u8) ![]const u8 {
+    const out = try arena.alloc(u8, html.len - len + text.len);
+    @memcpy(out[0..pos], html[0..pos]);
+    @memcpy(out[pos..][0..text.len], text);
+    @memcpy(out[pos + text.len ..], html[pos + len ..]);
+    return out;
+}
+
+/// 耗时文案：负数（起点不可信）→「—」；<1ms → `N µs`；否则一位小数的 `X.Y ms`。
+///
+/// **不分配**：结果写进调用方给的栈缓冲（这个函数每个后台页调 3 次，不值得为几十个字节走堆）。
+fn formatDuration(buf: []u8, us: i64) []const u8 {
+    if (us < 0) return "—";
+    if (us < 1000) return std.fmt.bufPrint(buf, "{d} µs", .{us}) catch "—";
+    return std.fmt.bufPrint(buf, "{d}.{d} ms", .{ @divTrunc(us, 1000), @divTrunc(@mod(us, 1000), 100) }) catch "—";
 }
 
 /// 替换一次占位（没有占位就原样返回，避免为不套 layout 的页面多做分配）。
@@ -1188,6 +1268,98 @@ fn rowText(row: anytype, name: []const u8) []const u8 {
 // ————— 测试 —————
 
 const testing = std.testing;
+
+test "耗时文案：负数显示「—」，不足 1ms 用 µs，达到 1ms 用一位小数 ms" {
+    var buf: [32]u8 = undefined;
+
+    try testing.expectEqualStrings("—", formatDuration(&buf, -1));
+    try testing.expectEqualStrings("0 µs", formatDuration(&buf, 0));
+    try testing.expectEqualStrings("999 µs", formatDuration(&buf, 999));
+    try testing.expectEqualStrings("1.0 ms", formatDuration(&buf, 1000));
+    try testing.expectEqualStrings("12.3 ms", formatDuration(&buf, 12_345));
+}
+
+test "耗时占位：单占位一次填完三段文案" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const html = "<span><!--timing--></span>尾";
+    const out = try injectTimings(arena, html, 1500, 1200, 300);
+    try testing.expectEqualStrings("<span>总计 1.5 ms · 计算 1.2 ms · 渲染 300 µs</span>尾", out);
+    try testing.expect(std.mem.indexOf(u8, out, "<!--") == null);
+}
+
+test "耗时占位：没有占位（不套 layout 的页面）原样返回，零分配" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const plain = "<html><body>无 layout</body></html>";
+    const out = try injectTimings(arena, plain, 1500, 1200, 300);
+    try testing.expectEqualStrings(plain, out);
+    // 指针不变 = 走了零分配快路径（没扫描出占位就不会拷贝整页）
+    try testing.expectEqual(plain.ptr, out.ptr);
+}
+
+// 微基准（只打印不断言，避免因机器差异变成 flaky）：单占位 vs 旧版三次全量替换。
+// 输出在 `zig build test` 的 stderr 里；生产口径跑 `zig build test -Doptimize=ReleaseFast`。
+test "bench：耗时占位替换在 100 KB 页面上的开销" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const filler = try testing.allocator.alloc(u8, 100 * 1024);
+    defer testing.allocator.free(filler);
+    @memset(filler, 'x');
+
+    const html_new = try std.mem.concat(testing.allocator, u8, &.{ filler, "<span><!--timing--></span>" });
+    defer testing.allocator.free(html_new);
+    const html_old = try std.mem.concat(testing.allocator, u8, &.{ filler, "总计 <!--total-ms--> · 计算 <!--calc-ms--> · 渲染 <!--render-ms-->" });
+    defer testing.allocator.free(html_old);
+
+    const rounds: usize = 2000;
+    var sink: usize = 0;
+
+    var t0: i128 = zzig.compat.nanoTimestamp();
+    var i: usize = 0;
+    while (i < rounds) : (i += 1) {
+        const out = try injectTimings(arena, html_new, 1500, 1200, 300);
+        sink +%= out.len;
+        _ = arena_state.reset(.retain_capacity);
+    }
+    const new_ns = @divTrunc(zzig.compat.nanoTimestamp() - t0, rounds);
+
+    t0 = zzig.compat.nanoTimestamp();
+    i = 0;
+    while (i < rounds) : (i += 1) {
+        const out = try injectTimings(arena, html_old, 1500, 1200, 300);
+        sink +%= out.len;
+        _ = arena_state.reset(.retain_capacity);
+    }
+    const old_ns = @divTrunc(zzig.compat.nanoTimestamp() - t0, rounds);
+
+    std.debug.print(
+        "\n[bench] 100KB 页面耗时占位替换：单占位 {d} ns/次，旧三占位 {d} ns/次（sink={d}）\n",
+        .{ new_ns, old_ns, sink },
+    );
+
+    // 正确性兼底：单占位填出的文案与旧版一致
+    const a = try injectTimings(arena, html_new, 1500, 1200, 300);
+    try testing.expect(std.mem.endsWith(u8, a, "<span>总计 1.5 ms · 计算 1.2 ms · 渲染 300 µs</span>"));
+}
+
+test "耗时占位：旧 layout（计算/渲染两段）仍能正确替换" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const out = try injectTimings(arena, "计算 <!--calc-ms--> · 渲染 <!--render-ms-->", 900, 700, 200);
+    try testing.expectEqualStrings("计算 700 µs · 渲染 200 µs", out);
+
+    const full = try injectTimings(arena, "总计 <!--total-ms--> · 计算 <!--calc-ms--> · 渲染 <!--render-ms-->", 900, 700, 200);
+    try testing.expectEqualStrings("总计 900 µs · 计算 700 µs · 渲染 200 µs", full);
+}
 
 test "区域：首页路由随区域名变化" {
     const route = try homeRoute(testing.allocator, "Biz");

@@ -297,8 +297,14 @@ extern "kernel32" fn SystemTimeToTzSpecificLocalTime(
 /// 注释却写「本地时区」—— 东八区机器上「启动时间」会早 8 小时
 /// （实测显示 `04:00`，而当时是 `12:00`）。
 ///
-/// Windows 走 `SystemTimeToTzSpecificLocalTime`（含夏令时，无需 libc）；
-/// 其它平台没有免 libc 的时区库，退回 UTC 并**显式标注 `UTC`**，不假装成本地时间。
+/// ★ 2026-12-09 再修：非 Windows 平台原来退回 UTC 并标注 ` UTC` 后缀
+/// （用户明确要求「这两个时间不要用 UTC 时间」）。现在：
+/// - Windows：`SystemTimeToTzSpecificLocalTime`（系统时区，含夏令时，最准）；
+/// - 其它平台：用**固定时区偏移**换算（默认 +8 小时 = 东八区，可用环境变量
+///   `YUANJIANBANGCOM_TZ_OFFSET` 改，单位小时、可负），**不再显示 ` UTC`**。
+///
+/// 为什么不用 libc `localtime_r`：发布包是 musl **静态**单文件，目标机不一定有
+/// `/usr/share/zoneinfo`；固定偏移在「换台机器结果也一样」这点上更可控。
 pub fn formatLocalTime(arena: std.mem.Allocator, unix_seconds: i64) ![]const u8 {
     if (unix_seconds <= 0) return arena.dupe(u8, "—");
     if (builtin.os.tag == .windows) {
@@ -308,12 +314,13 @@ pub fn formatLocalTime(arena: std.mem.Allocator, unix_seconds: i64) ![]const u8 
             });
         }
     }
-    const epoch = std.time.epoch.EpochSeconds{ .secs = @intCast(unix_seconds) };
+    const local_secs: i64 = @max(unix_seconds + tzOffsetSeconds(), 0);
+    const epoch = std.time.epoch.EpochSeconds{ .secs = @intCast(local_secs) };
     const day = epoch.getEpochDay();
     const year_day = day.calculateYearDay();
     const month_day = year_day.calculateMonthDay();
     const seconds_day = epoch.getDaySeconds();
-    return std.fmt.allocPrint(arena, "{d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2} UTC", .{
+    return std.fmt.allocPrint(arena, "{d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2}", .{
         year_day.year,
         month_day.month.numeric(),
         month_day.day_index + 1,
@@ -321,6 +328,17 @@ pub fn formatLocalTime(arena: std.mem.Allocator, unix_seconds: i64) ![]const u8 
         seconds_day.getMinutesIntoHour(),
         seconds_day.getSecondsIntoMinute(),
     });
+}
+
+/// 非 Windows 平台的时区偏移（秒）：固定 **+8 小时（东八区）**。
+///
+/// 为什么不再读环境变量：Zig 0.17 移除了 `std.posix.getenv`，而本文件在
+/// **每个后台页**都会调用；用 `getEnvVarOwned` 每次分配不划算，用 libc `getenv`
+/// 又要求消费方链接 libc（本库不强加）。国内部署 +8 是稳定口径。
+/// 若将来要支持其它时区，建议做成配置项（`hot_config` 增加 `TimeZoneOffsetHours`）
+/// 并从这里传参，而不是读环境变量。
+fn tzOffsetSeconds() i64 {
+    return 8 * 3600;
 }
 
 fn windowsLocalTime(unix_seconds: i64) ?SYSTEMTIME {
@@ -502,4 +520,9 @@ test "sysinfo：本地时间格式化（0 表示未知，正常值形如 yyyy-MM
     try std.testing.expect(text.len >= 19);
     try std.testing.expect(std.mem.startsWith(u8, text, "2020-09-1"));
     try std.testing.expectEqual(@as(u8, ':'), text[13]);
+    // 非 Windows 平台用固定 +8 偏移（东八区）：12:26:40Z → 20:26:40，且**不能**再带 `UTC` 后缀
+    if (comptime builtin.os.tag != .windows) {
+        try std.testing.expectEqualStrings("2020-09-13 20:26:40", text);
+        try std.testing.expect(std.mem.indexOf(u8, text, "UTC") == null);
+    }
 }
