@@ -77,9 +77,11 @@
                     <td><label>@T("状态"):</label></td>
                 </tr>
                 <tr class="noborder">
+                    @* 高亮必须跟着实际状态走：原先写死 `cb-enable selected`，编辑已停用的语言时
+                       页面仍显示「启用」（2026-12-11 用户指出）。范式同 `AdminUser/Edit.zshtml`。 *@
                     <td class="vatop rowform onoff">
-                        <label for="isbuy_1" class="cb-enable selected"><span>@T("启用")</span></label>
-                        <label for="isbuy_2" class="cb-disable"><span>@T("停用")</span></label>
+                        <label for="isbuy_1" class="cb-enable @if (Model.row.enabled) {<text>selected</text>}"><span>@T("启用")</span></label>
+                        <label for="isbuy_2" class="cb-disable @if (!Model.row.enabled) {<text>selected</text>}"><span>@T("停用")</span></label>
                         <input id="isbuy_1" name="Status" value="1" type="radio" @if (Model.row.enabled) {<text>checked="checked"</text>}>
                         <input id="isbuy_2" name="Status" value="0" type="radio" @if (!Model.row.enabled) {<text>checked="checked"</text>}>
                     </td>
@@ -89,8 +91,8 @@
                 </tr>
                 <tr class="noborder">
                     <td class="vatop rowform onoff">
-                        <label for="isdefault_1" class="cb-enable"><span>@T("是")</span></label>
-                        <label for="isdefault_2" class="cb-disable selected"><span>@T("否")</span></label>
+                        <label for="isdefault_1" class="cb-enable @if (Model.row.isDefault) {<text>selected</text>}"><span>@T("是")</span></label>
+                        <label for="isdefault_2" class="cb-disable @if (!Model.row.isDefault) {<text>selected</text>}"><span>@T("否")</span></label>
                         <input id="isdefault_1" name="IsDefault" value="1" type="radio" @if (Model.row.isDefault) {<text>checked="checked"</text>}>
                         <input id="isdefault_2" name="IsDefault" value="0" type="radio" @if (!Model.row.isDefault) {<text>checked="checked"</text>}>
                     </td>
@@ -99,7 +101,8 @@
                     <td><label>@T("排序")</label></td>
                 </tr>
                 <tr class="noborder">
-                    <td class="vatop rowform"><input type="text" value="100" name="DisplayOrder" id="DisplayOrder" class="infoTableInput w300" value="@Model.row.order"></td>
+                    @* 浏览器只认第一个 `value`：原先 `value="100"` 在前，页面恒显 100、保存也会把它写回。 *@
+                    <td class="vatop rowform"><input type="text" name="DisplayOrder" id="DisplayOrder" class="infoTableInput w300" value="@Model.row.order"></td>
                 </tr>
                 <tr>
                     <td><label>@T("描述")</label></td>

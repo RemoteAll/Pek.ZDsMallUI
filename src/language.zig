@@ -992,7 +992,10 @@ pub const Store = struct {
         return @constCast(self).langPairs(culture_id);
     }
 
-    /// 更新语言（编辑页保存；只改传入的字段，`IsDefault` 由「设为默认」单独管）。
+    /// 更新语言（编辑页保存；`IsDefault` 由「设为默认」单独管）。
+    ///
+    /// `flag` / `domain` / `lcid` 以前没进 SQL，编辑页能填但保存后无变化（假字段）；
+    /// 2026-12-11 随「状态不回显」一并修正。
     pub fn updateLanguage(
         self: *Store,
         id: i32,
@@ -1003,6 +1006,9 @@ pub const Store = struct {
         code: []const u8,
         status: bool,
         order: i32,
+        flag: []const u8,
+        domain: []const u8,
+        lcid: i32,
         remark: []const u8,
     ) !void {
         const db_path = self.db_path orelse return;
@@ -1011,9 +1017,13 @@ pub const Store = struct {
         var db = try sqlite.Db.openWithOptions(&lib, db_path, .{ .busy_timeout_ms = 5000 });
         defer db.close();
 
+        // 默认语言不允许被改成停用：前台翻译缺失全靠它兜底（同 `setStatus` 的约束，
+        // 编辑页保存是另一条写入路径，不拦就会绕过列表页的开关保护）。
+        if (!status and try self.isDefaultLanguage(&db, id)) return error.CannotDisableDefaultLanguage;
+
         const sql =
             \\UPDATE Language SET Name = ?, DisplayName = ?, EnglishName = ?, LanguageCulture = ?,
-            \\UniqueSeoCode = ?, Status = ?, DisplayOrder = ?, Remark = ? WHERE Id = ?
+            \\UniqueSeoCode = ?, Status = ?, DisplayOrder = ?, Flag = ?, Domain = ?, Lcid = ?, Remark = ? WHERE Id = ?
         ;
         var stmt = try db.prepare(self.allocator, sql);
         defer stmt.finalize();
@@ -1025,6 +1035,9 @@ pub const Store = struct {
             .{ .text = code },
             .{ .int = if (status) 1 else 0 },
             .{ .int = order },
+            .{ .text = flag },
+            .{ .text = domain },
+            .{ .int = lcid },
             .{ .text = remark },
             .{ .int = id },
         });

@@ -172,20 +172,46 @@ pub const CultureController = struct {
         const language_culture = std.mem.trim(u8, c.formValue("LanguageCulture") orelse "", " \t\r\n");
         const code = std.mem.trim(u8, c.formValue("UniqueSeoCode") orelse "", " \t\r\n");
         const remark = std.mem.trim(u8, c.formValue("Remark") orelse "", " \t\r\n");
-        const enabled = std.mem.eql(u8, c.formValue("Status") orelse "1", "1");
+        const flag = std.mem.trim(u8, c.formValue("Flag") orelse "", " \t\r\n");
+        const domain = std.mem.trim(u8, c.formValue("Domain") orelse "", " \t\r\n");
+        const lcid = std.fmt.parseInt(i32, c.formValue("Lcid") orelse "0", 10) catch 0;
+        // 「状态」与「是否默认」两个开关都要真的生效：勾了默认但状态是停用时，以「默认必须启用」为准
+        // （`makeDefault` 本身就会把 Status 置 1）。
+        const wants_default = std.mem.eql(u8, c.formValue("IsDefault") orelse "0", "1");
+        const enabled = wants_default or std.mem.eql(u8, c.formValue("Status") orelse "1", "1");
         const order = std.fmt.parseInt(i32, c.formValue("DisplayOrder") orelse "0", 10) catch 0;
         if (name.len == 0 or code.len == 0) return redirectTo(self, c, "/culture/index", "error=标题与 Url 缩写不能为空");
 
         if (id > 0) {
-            store.updateLanguage(id, name, display_name, english, language_culture, code, enabled, order, remark) catch |e| {
+            store.updateLanguage(id, name, display_name, english, language_culture, code, enabled, order, flag, domain, lcid, remark) catch |e| {
+                if (e == error.CannotDisableDefaultLanguage) {
+                    return redirectTo(self, c, "/culture/index", "error=默认语言不可停用，请先设为其它语言");
+                }
                 zzig.Logger.err("[ZDsMallUI] 更新语言失败（id={d}）：{s}", .{ id, @errorName(e) });
                 return redirectTo(self, c, "/culture/index", "error=保存失败，详见日志");
             };
+            // 编辑页的「是否默认」现在是真开关：是 → 设为默认（并清掉其它语言的默认标记）；
+            // 否 → 不动（默认语言只能靠把另一条设为默认来切换）。
+            if (wants_default) {
+                store.makeDefault(id) catch |e| {
+                    zzig.Logger.err("[ZDsMallUI] 设为默认语言失败（id={d}）：{s}", .{ id, @errorName(e) });
+                    return redirectTo(self, c, "/culture/index", "error=保存成功，但设为默认失败，详见日志");
+                };
+            }
         } else {
             store.addLanguage(name, display_name, english, language_culture, code, order) catch |e| {
                 zzig.Logger.err("[ZDsMallUI] 新增语言失败（{s}）：{s}", .{ code, @errorName(e) });
                 return redirectTo(self, c, "/culture/index", "error=新增失败（Url 缩写可能已存在）");
             };
+            // `addLanguage` 只写核心字段；新增页里填的 旗帜 / 域名 / LCID / 描述 补写一次，
+            // 免得「页面能填、保存后丢了」。
+            if (flag.len > 0 or domain.len > 0 or lcid != 0 or remark.len > 0) {
+                if (store.find(code)) |added| {
+                    store.updateLanguage(added.id, name, display_name, english, language_culture, code, enabled, order, flag, domain, lcid, remark) catch |e| {
+                        zzig.Logger.warn("[ZDsMallUI] 新增语言已创建，但补充字段保存失败（{s}）：{s}", .{ code, @errorName(e) });
+                    };
+                }
+            }
         }
         return redirectTo(self, c, "/culture/index", "saved=1");
     }
