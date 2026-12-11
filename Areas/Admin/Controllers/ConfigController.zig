@@ -128,6 +128,27 @@ pub const ConfigController = struct {
         // 数据源设置优先（缺失的键由 views.withTemplateDefaults 补默认值）
         for (settings.object) |field| try builder.put(field.name, field.value);
 
+        // 项目自定义设置项（`Builder.extraSettings`）：库不认识具体字段，只把「声明 + 当前值」交给视图统一渲染。
+        // 这样工具站的 IPv4/IPv6 探测入口不再硬编码进库，门户站也不会看到它们（用户 2026-12-11 要求）。
+        var extras: std.ArrayList(zzig.web.Value) = .empty;
+        for (self.extra_settings) |entry| {
+            var current: []const u8 = entry.default;
+            for (settings.object) |field| {
+                if (std.ascii.eqlIgnoreCase(field.name, entry.key)) {
+                    if (field.value == .string) current = field.value.string;
+                    break;
+                }
+            }
+            var item = zzig.web.ObjectBuilder.init(arena);
+            try item.str("formKey", entry.store_key);
+            try item.str("label", if (entry.label.len > 0) entry.label else entry.store_key);
+            try item.str("hint", entry.hint);
+            try item.str("value", current);
+            try extras.append(arena, item.finish());
+        }
+        try builder.boolean("hasExtraSettings", extras.items.len > 0);
+        try builder.list("extraSettings", extras.items);
+
         try builder.put("title", .{ .string = try std.fmt.allocPrint(arena, "站点设置 - {s}", .{display_name}) });
         try builder.put("displayName", .{ .string = display_name });
         try builder.put("userName", .{ .string = user });

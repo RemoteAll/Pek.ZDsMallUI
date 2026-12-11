@@ -100,6 +100,8 @@ pub const AdminArea = struct {
     ///   协程上，自旋锁在拿不到锁时会阻塞工作线程，持有方又在该线程上等 IO → 死锁
     ///   （2026-11-27 实测：40 并发后登录页一直不返回）。`std.Io.Mutex` 会把协程挂起。
     session_mutex: std.Io.Mutex = .init,
+    /// 项目自定义设置项（由门面 `Builder.extraSettings` 注入；站点设置页会额外渲染这些字段）
+    extra_settings: []const @import("../../../src/deps.zig").backend.SettingsEntry = &.{},
     /// 成员域三表的**表名映射**（`User` / `Role` / `Menu`）。默认与 C# `Member.xml` 一致；
     /// 业务想用自己命名的表（如 `SysUser`）就 `setTables`，不必改框架源码。
     /// 详见 `src/membership_tables.zig`（为何只开放这三张、换表时列名仍要兼容）。

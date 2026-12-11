@@ -128,6 +128,21 @@ pub fn ensureConfigFile(
     be: *SqliteBackend,
     opts: Options,
 ) !RestoreResult {
+    return ensureConfigFileWith(allocator, io, config_path, be, opts, &.{});
+}
+
+/// 同上，并把**项目自定义设置项**（`Builder.extraSettings` 声明的那批）也纳入「同名键回写」。
+///
+/// 不加这一版的话：extras 字段能在后台改、能落库，但保存后不会回写到项目自己的 TOML ——
+/// 2026-12-11 实测 Pek.ZTools 的 `ProbeIpv4Url` 在库里是值、文件里却是空串。
+pub fn ensureConfigFileWith(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    config_path: []const u8,
+    be: *SqliteBackend,
+    opts: Options,
+    extra: []const backend_mod.SettingsEntry,
+) !RestoreResult {
     const existing = zzig.fsio.readFileAlloc(io, allocator, config_path, MAX_CONFIG_BYTES) catch null;
     defer if (existing) |text| allocator.free(text);
 
@@ -141,7 +156,7 @@ pub fn ensureConfigFile(
                 );
                 return .disabled;
             }
-            const refreshed = try refreshSharedKeys(allocator, io, config_path, be, text);
+            const refreshed = try refreshSharedKeys(allocator, io, config_path, be, text, extra);
             if (refreshed > 0) {
                 zzig.Logger.info(
                     "{s} 配置：已用库里的值刷新文件中的 {d} 个同名键（后台改动不会被旧文件盖掉）",
@@ -190,22 +205,27 @@ fn refreshSharedKeys(
     config_path: []const u8,
     be: *SqliteBackend,
     file_text: []const u8,
+    extra: []const backend_mod.SettingsEntry,
 ) !usize {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
     var updates: std.ArrayList([2][]const u8) = .empty;
-    for (backend_mod.DEFAULT_SETTINGS) |entry| {
-        // 判断「文件里有没有这个键」不能用 `getKey` 的返回值 —— 它对**空值**
-        // （`CurDomainUrl = ""`）返回 null，会让新生成的空键永远刷不到库值。
-        if (zzig.config.text_keys.findKeyLine(file_text, entry.store_key) == null) continue;
-        const current = getKey(file_text, entry.store_key) orelse "";
-        // 用 `settingRaw`：库里「键存在但值为空」也要能把文件里的旧值清空
-        // （`setting` 会把空值当「没有」，后台就永远清不掉这一项）。
-        const db_value = (try be.settingRaw(arena, entry.store_key)) orelse continue;
-        if (std.mem.eql(u8, current, db_value)) continue;
-        try updates.append(arena, .{ entry.store_key, db_value });
+    // 内置项 + 项目自定义项（extras）都要刷新；两轮写法相同，抽成局部循环。
+    const groups = [_][]const backend_mod.SettingsEntry{ &backend_mod.DEFAULT_SETTINGS, extra };
+    for (groups) |group| {
+        for (group) |entry| {
+            // 判断「文件里有没有这个键」不能用 `getKey` 的返回值 —— 它对**空值**
+            // （`CurDomainUrl = ""`）返回 null，会让新生成的空键永远刷不到库值。
+            if (zzig.config.text_keys.findKeyLine(file_text, entry.store_key) == null) continue;
+            const current = getKey(file_text, entry.store_key) orelse "";
+            // 用 `settingRaw`：库里「键存在但值为空」也要能把文件里的旧值清空
+            // （`setting` 会把空值当「没有」，后台就永远清不掉这一项）。
+            const db_value = (try be.settingRaw(arena, entry.store_key)) orelse continue;
+            if (std.mem.eql(u8, current, db_value)) continue;
+            try updates.append(arena, .{ entry.store_key, db_value });
+        }
     }
     if (updates.items.len == 0) return 0;
 

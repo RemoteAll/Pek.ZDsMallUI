@@ -52,6 +52,10 @@ pub const SettingsEntry = struct {
     key: []const u8,
     store_key: []const u8,
     default: []const u8,
+    /// 项目自定义字段的**显示名**（只有 `Builder.extraSettings` 声明的项用得到；库内置项留空）。
+    label: []const u8 = "",
+    /// 项目自定义字段的**提示文案**（同上，幂等补在输入框下方）。
+    hint: []const u8 = "",
 };
 
 /// 站点设置默认值（顺序即页面/JSON 输出顺序）。
@@ -73,8 +77,6 @@ pub const DEFAULT_SETTINGS = [_]SettingsEntry{
     .{ .key = "headerCustomHtml", .store_key = "HeaderCustomHtml", .default = "" },
     .{ .key = "footerCustomHtml", .store_key = "FooterCustomHtml", .default = "" },
     .{ .key = "curDomainUrl", .store_key = "CurDomainUrl", .default = "" },
-    .{ .key = "probeIpv4Url", .store_key = "ProbeIpv4Url", .default = "" },
-    .{ .key = "probeIpv6Url", .store_key = "ProbeIpv6Url", .default = "" },
     // 后台登录 JWT 密钥（`HS256:<长随机串>`）。
     // 语义：**空 = 不改**（首次为空时由业务启动逻辑生成并写入自己的配置文件）。
     .{ .key = "jwtSecret", .store_key = "JwtSecret", .default = "" },
@@ -105,8 +107,6 @@ pub fn formKeyToSetting(key: []const u8) ?[]const u8 {
         .{ "HeaderCustomHtml", "HeaderCustomHtml" },
         .{ "FooterCustomHtml", "FooterCustomHtml" },
         .{ "CurDomainUrl", "CurDomainUrl" },
-        .{ "ProbeIpv4Url", "ProbeIpv4Url" },
-        .{ "ProbeIpv6Url", "ProbeIpv6Url" },
         .{ "JwtSecret", "JwtSecret" },
         .{ "companyname", "Company" },
         // C# 视图的 `id="sessiontimeout"` / `id="refreshuserperiod"`（全小写）
@@ -119,13 +119,38 @@ pub fn formKeyToSetting(key: []const u8) ?[]const u8 {
     return null;
 }
 
+/// 保存白名单（含项目自定义字段）：先匹配 `extra`（`store_key` 或 `key`），再回退到内置表。
+pub fn formKeyToSettingIn(key: []const u8, extra: []const SettingsEntry) ?[]const u8 {
+    for (extra) |entry| {
+        if (std.ascii.eqlIgnoreCase(entry.store_key, key) or std.ascii.eqlIgnoreCase(entry.key, key)) return entry.store_key;
+    }
+    return formKeyToSetting(key);
+}
+
 /// 按默认键顺序构造设置值（`overrides` 提供已存值；缺失键用默认值补齐）。
 pub fn settingsValue(
     arena: std.mem.Allocator,
     overrides: ?*const std.StringHashMapUnmanaged([]const u8),
 ) !zzig.web.Value {
+    return settingsValueWith(arena, overrides, &.{});
+}
+
+/// 同上，并追加**项目自定义字段**（`extra`）。
+///
+/// 为什么要有它：站点设置页原本写死了「工具站」专用的 `ProbeIpv4Url/ProbeIpv6Url`，
+/// 导致每个项目都得背一个「显不显示」开关。现在库只认这个通用入口，业务自己声明：
+/// `.extraSettings(&.{ .{ .key="probeIpv4Url", .store_key="ProbeIpv4Url", .default="", .label="IPv4 探测入口" } })`。
+pub fn settingsValueWith(
+    arena: std.mem.Allocator,
+    overrides: ?*const std.StringHashMapUnmanaged([]const u8),
+    extra: []const SettingsEntry,
+) !zzig.web.Value {
     var builder = zzig.web.ObjectBuilder.init(arena);
     for (DEFAULT_SETTINGS) |entry| {
+        const value = if (overrides) |map| lookupSettingIgnoreCase(map, entry.store_key) orelse entry.default else entry.default;
+        try builder.str(entry.key, value);
+    }
+    for (extra) |entry| {
         const value = if (overrides) |map| lookupSettingIgnoreCase(map, entry.store_key) orelse entry.default else entry.default;
         try builder.str(entry.key, value);
     }
@@ -152,6 +177,17 @@ fn lookupSettingIgnoreCase(
 ///
 /// 不在白名单里的键（如 `__configVersion` 这类元数据）原样返回。
 pub fn canonicalStoreKey(key: []const u8) []const u8 {
+    return canonicalStoreKeyIn(key, &.{});
+}
+
+/// 同上，先查项目自定义字段（`extra`）。
+///
+/// ★ 注意：这里**不能**回落到 `canonicalStoreKey` —— 那会 `canonicalStoreKey → canonicalStoreKeyIn → …`
+/// 互相递归，实测启动即栈溢出（2026-12-11：ZTools / HaiLinXCom 启动卡死或 `Stack overflow`）。
+pub fn canonicalStoreKeyIn(key: []const u8, extra: []const SettingsEntry) []const u8 {
+    for (extra) |entry| {
+        if (std.ascii.eqlIgnoreCase(entry.store_key, key) or std.ascii.eqlIgnoreCase(entry.key, key)) return entry.store_key;
+    }
     for (DEFAULT_SETTINGS) |entry| {
         if (std.ascii.eqlIgnoreCase(entry.store_key, key) or std.ascii.eqlIgnoreCase(entry.key, key)) {
             return entry.store_key;
@@ -248,6 +284,8 @@ pub const MemoryBackend = struct {
     mutex: zzig.compat.Mutex = .{},
     settings: std.StringHashMapUnmanaged([]const u8) = .empty,
     users: std.ArrayListUnmanaged(User) = .empty,
+    /// 项目自定义设置项（`Builder.extraSettings` 传入；参与默认值补齐与保存白名单）
+    extra_settings: []const SettingsEntry = &.{},
 
     /// 内存用户。
     pub const User = struct {
@@ -354,7 +392,7 @@ pub const MemoryBackend = struct {
         const self: *MemoryBackend = @ptrCast(@alignCast(ptr));
         self.mutex.lock();
         defer self.mutex.unlock();
-        return settingsValue(arena, &self.settings);
+        return settingsValueWith(arena, &self.settings, self.extra_settings);
     }
 
     fn saveSettingsImpl(
@@ -378,7 +416,7 @@ pub const MemoryBackend = struct {
         defer self.mutex.unlock();
 
         for (form) |field| {
-            const target = formKeyToSetting(field.name) orelse continue;
+            const target = formKeyToSettingIn(field.name, self.extra_settings) orelse continue;
             const value = try self.allocator.dupe(u8, field.value);
             if (self.settings.getEntry(target)) |entry| {
                 self.allocator.free(entry.value_ptr.*);

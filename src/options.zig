@@ -188,6 +188,12 @@ pub const DsMallUi = struct {
     /// 内嵌下发完全不读磁盘；开发模式请传 `false`（改磁盘文件立即生效）。
     embed_admin_assets: bool = true,
 
+    /// 项目自定义设置项（会出现在「站点设置」页、参与保存与默认值补齐）。
+    ///
+    /// 库**不再内置**任何项目专用字段（例如工具站的 `ProbeIpv4Url/ProbeIpv6Url`）——
+    /// 这类字段由项目自己声明，库只提供通用机制（用户 2026-12-11：「这个又不是每个项目都需要的」）。
+    extra_settings: []const backend_mod.SettingsEntry = &.{},
+
     /// 构造门面（默认配置）。
     pub fn builder(allocator: std.mem.Allocator, io: std.Io) Builder {
         return .{ .allocator = allocator, .io = io };
@@ -607,11 +613,33 @@ pub const Builder = struct {
     /// 内置后台静态资源是否注册为**嵌入资源**（优先于磁盘）。
     /// 生产默认开；`--dev`（改磁盘文件即生效）时传 `false`。
     embed_admin_assets: bool = true,
+    /// 项目自定义设置项（站点设置页多出的字段，如工具站的 IPv4/IPv6 探测入口）。
+    extra_settings: []const backend_mod.SettingsEntry = &.{},
 
     /// 内置静态资源是否内嵌下发（见 `ADMIN_STATIC_ASSETS` 的 2026-11-24 事故说明）。
     pub fn embedAdminAssets(self: Builder, enabled: bool) Builder {
         var copy = self;
         copy.embed_admin_assets = enabled;
+        return copy;
+    }
+
+    /// 项目自定义设置项（站点设置页多出的字段，如工具站的 IPv4/IPv6 探测入口）。
+    ///
+    /// ★ **必须传模块级常量**（`const EXTRA_SETTINGS = [_]SettingsEntry{...}; .extraSettings(&EXTRA_SETTINGS)`）。
+    ///   写 `.extraSettings(&.{ ... })` 字面量会指向**栈上临时数组**，表链结束即悬垂切片 ——
+    ///   2026-12-11 实测：ZTools 启动阶段直接栈溢出（Debug）/ 卡死不监听（Release）。
+    ///
+    /// 示例（Pek.ZTools）：
+    /// ```zig
+    /// const EXTRA_SETTINGS = [_]pek_zdsmallui.backend.SettingsEntry{
+    ///     .{ .key = "probeIpv4Url", .store_key = "ProbeIpv4Url", .default = "", .label = "IPv4 探测入口", .hint = "..." },
+    /// };
+    /// // ...
+    /// .extraSettings(&EXTRA_SETTINGS)
+    /// ```
+    pub fn extraSettings(self: Builder, entries: []const backend_mod.SettingsEntry) Builder {
+        var copy = self;
+        copy.extra_settings = entries;
         return copy;
     }
 
@@ -961,6 +989,7 @@ pub const Builder = struct {
             .upload_controller = undefined,
             .pseudo_suffixes = self.pseudo_suffixes,
             .embed_admin_assets = self.embed_admin_assets,
+            .extra_settings = self.extra_settings,
             .memory_backend = memory,
             .login_guard = login_guard_mod.Guard.init(self.allocator, self.login_guard_options),
             .languages = languages,
@@ -978,6 +1007,10 @@ pub const Builder = struct {
         errdefer ui.admin_area.deinit();
         // 配置页要在线改「抓取开关」：把 WAF 实例交给 AdminArea（未启用 WAF 时为 null，页面不渲染该区块）
         ui.admin_area.waf = ui.waf_instance;
+        // 项目自定义设置项（站点设置页）同步给 AdminArea 与后端
+        ui.admin_area.extra_settings = self.extra_settings;
+        if (ui.memory_backend) |mb| mb.extra_settings = self.extra_settings;
+        if (ui.sqlite_backend_ptr) |sb| sb.extra_settings = self.extra_settings;
         try ui.admin_area.setAreaName(normalized_area);
         try ui.admin_area.setUploadPrefix(upload_prefix);
 

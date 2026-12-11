@@ -92,6 +92,8 @@ pub const SqliteBackend = struct {
     /// 失效时机：`saveSettings` 成功时立刻清（后台改完立即生效）；外部直接改库请调
     /// `invalidateSettingsCache()`（不再靠 TTL —— 设置只由本进程写，没必要猜过期时间）。
     settings_cache: ?SettingsCache = null,
+    /// 项目自定义设置项（`Builder.extraSettings`）：参与默认值补齐与保存白名单
+    extra_settings: []const backend_mod.SettingsEntry = &.{},
 
     /// 按 SQLite 文件路径打开（不存在则创建目录与库文件）。
     pub fn init(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !*SqliteBackend {
@@ -302,7 +304,7 @@ pub const SqliteBackend = struct {
         self.session.resetResults();
 
         // 键名统一成 `Config.Name` 的规范写法（`siteName` / `SiteName` 同一条记录）
-        const norm_key = backend_mod.canonicalStoreKey(key);
+        const norm_key = backend_mod.canonicalStoreKeyIn(key, self.extra_settings);
         const ref = try self.dal.table("Config");
         var w = zcode.Where.init(self.allocator);
         defer w.deinit();
@@ -330,7 +332,7 @@ pub const SqliteBackend = struct {
 
     fn putSettingLocked(self: *SqliteBackend, key: []const u8, value: []const u8) !void {
         // 见 `getSettingLocked`：写也走规范键名，不再产生 camelCase 新行
-        const norm_key = backend_mod.canonicalStoreKey(key);
+        const norm_key = backend_mod.canonicalStoreKeyIn(key, self.extra_settings);
         const ref = try self.dal.table("Config");
         var w = zcode.Where.init(self.allocator);
         defer w.deinit();
@@ -499,7 +501,7 @@ pub const SqliteBackend = struct {
 
         // 命中快照：直接拼值，**不碰库**（前台每页都要读站点设置，这是最频繁的查询）
         if (self.settings_cache) |cache| {
-            return backend_mod.settingsValue(arena, &cache.map);
+            return backend_mod.settingsValueWith(arena, &cache.map, self.extra_settings);
         }
 
         settings_queries += 1;
@@ -544,7 +546,7 @@ pub const SqliteBackend = struct {
         // 用新快照替换旧快照（旧值在这里释放）
         self.invalidateSettingsCacheLocked();
         self.settings_cache = .{ .map = stored };
-        return backend_mod.settingsValue(arena, &self.settings_cache.?.map);
+        return backend_mod.settingsValueWith(arena, &self.settings_cache.?.map, self.extra_settings);
     }
 
     /// 保存配置（表单参数）：与 C# 一致的口径 —— 网站名称必填、值没变不算脏、
@@ -575,7 +577,7 @@ pub const SqliteBackend = struct {
         defer tmp_state.deinit();
 
         for (form) |field| {
-            const target = backend_mod.formKeyToSetting(field.name) orelse continue;
+            const target = backend_mod.formKeyToSettingIn(field.name, self.extra_settings) orelse continue;
             // **敏感项：空值 = 不改**（后台不回显密钥，留空就该保留原值）。
             // 否则：管理员只改个站点名也会把密钥清空 → 下次启动又生成新密钥，所有会话失效。
             if (std.mem.eql(u8, target, "JwtSecret") and std.mem.trim(u8, field.value, " \t\r\n").len == 0) continue;
