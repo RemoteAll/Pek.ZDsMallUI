@@ -402,7 +402,18 @@
             body.append('upfile', picked);
             btn.textContent = '上传中…';
             fetch('/fileuploader?action=uploadimage', { method: 'POST', body: body, credentials: 'same-origin' })
-                .then(function (r) { return r.json(); })
+                .then(function (r) {
+                    // **不能直接 r.json()**：WAF 403 是纯文本「请求被安全策略拦截」、网关 502 是 HTML、
+                    // 登录过期会 302 到登录页 —— 直接 json() 只会抛 `SyntaxError: Unexpected token ...`，
+                    // 运维看不出是「哪一层」拒的（2026-12-11 线上踩到：站点 Logo 上传报这个）。
+                    return r.text().then(function (text) {
+                        var parsed = null;
+                        try { parsed = JSON.parse(text); } catch (e) { parsed = null; }
+                        if (parsed) { return parsed; }
+                        var snippet = (text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+                        throw new Error('HTTP ' + r.status + (snippet ? '：' + snippet : '（空响应体）'));
+                    });
+                })
                 .then(function (data) {
                     if (data && (data.state === 'SUCCESS' || data.state === 'SUCCESS ') && data.url) {
                         input.value = data.url;
