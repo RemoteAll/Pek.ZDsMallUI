@@ -11,6 +11,7 @@
 pub const area = @import("area.zig");
 pub const auth = @import("auth.zig");
 pub const backend = @import("backend.zig");
+pub const form = @import("form.zig");
 pub const captcha = @import("captcha.zig");
 pub const language = @import("language.zig");
 pub const login_guard = @import("login_guard.zig");

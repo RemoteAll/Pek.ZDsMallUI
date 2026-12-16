@@ -40,6 +40,7 @@ const std = @import("std");
 pub const area = @import("src/area.zig");
 pub const auth = @import("src/auth.zig");
 pub const backend = @import("src/backend.zig");
+pub const form = @import("src/form.zig");
 pub const sqlite_backend = @import("src/sqlite_backend.zig");
 /// 配置文件的数据库备份 / 还原（BackupToDatabase 开关 + 同名键回刷，幂等）
 pub const config_backup = @import("src/config_backup.zig");

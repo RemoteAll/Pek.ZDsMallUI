@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const zzig = @import("zzig");
+const form = @import("../../../src/deps.zig").form;
 const zcode = @import("zcode");
 
 const admin_area = @import("AdminArea.zig");
@@ -86,7 +87,7 @@ pub const RoleController = struct {
         const id = std.fmt.parseInt(i32, c.formValue("id") orelse "0", 10) catch 0;
         const name = std.mem.trim(u8, c.formValue("name") orelse "", " \t\r\n");
         const sort = std.fmt.parseInt(i32, std.mem.trim(u8, c.formValue("sort") orelse "0", " \t\r\n"), 10) catch 0;
-        const enable = isOn(c.formValue("enable"));
+        const enable = form.isOn(c.formValue("enable"));
         // 权限：界面上是复选框 `permission[]`（可多值），存盘为逗号分隔的控制器段串。
         // 兼容旧的手填方式（单值 `permission` 且不是复选框）。
         const permission = try collectPermissions(c.arena, c);
@@ -217,10 +218,6 @@ fn putRole(builder: *zzig.web.ObjectBuilder, row: RoleRow, id: i32) !void {
     try builder.put("row", b.finish());
 }
 
-fn isOn(raw: ?[]const u8) bool {
-    const value = raw orelse return false;
-    return std.mem.eql(u8, value, "1") or std.mem.eql(u8, value, "on") or std.mem.eql(u8, value, "true");
-}
 
 /// 从表单收集权限（`permission[]` 多值 / 兼容旧的单个 `permission` 手填串），去重后拼成逗号串。
 fn collectPermissions(arena: std.mem.Allocator, c: *router.Ctx) ![]const u8 {

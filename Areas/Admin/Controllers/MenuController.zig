@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const zzig = @import("zzig");
+const form = @import("../../../src/deps.zig").form;
 const zcode = @import("zcode");
 
 const admin_area = @import("AdminArea.zig");
@@ -89,7 +90,7 @@ pub const MenuController = struct {
             .url = std.mem.trim(u8, c.formValue("url") orelse "", " \t\r\n"),
             .icon = std.mem.trim(u8, c.formValue("icon") orelse "", " \t\r\n"),
             .sort = std.fmt.parseInt(i32, std.mem.trim(u8, c.formValue("sort") orelse "0", " \t\r\n"), 10) catch 0,
-            .visible = isOn(c.formValue("visible")),
+            .visible = form.isOn(c.formValue("visible")),
             .remark = std.mem.trim(u8, c.formValue("remark") orelse "", " \t\r\n"),
         };
 
@@ -199,10 +200,6 @@ fn putMenu(builder: *zzig.web.ObjectBuilder, row: MenuRow, id: i32) !void {
     try builder.put("row", b.finish());
 }
 
-fn isOn(raw: ?[]const u8) bool {
-    const value = raw orelse return false;
-    return std.mem.eql(u8, value, "1") or std.mem.eql(u8, value, "on") or std.mem.eql(u8, value, "true");
-}
 
 /// 目录 + 其下菜单，按 `Sort`、`ID` 升序平铺（视图用 `level` 缩进）。
 fn listMenus(self: *admin_area.AdminArea, arena: std.mem.Allocator) ![]const zzig.web.Value {

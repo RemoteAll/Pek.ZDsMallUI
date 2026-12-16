@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const zzig = @import("zzig");
+const form = @import("../../../src/deps.zig").form;
 const zcode = @import("zcode");
 
 const admin_area = @import("AdminArea.zig");
@@ -84,7 +85,7 @@ pub const AdminUserController = struct {
             .display_name = std.mem.trim(u8, c.formValue("displayName") orelse "", " \t\r\n"),
             .password = c.formValue("password") orelse "",
             .role_id = std.fmt.parseInt(i32, std.mem.trim(u8, c.formValue("roleId") orelse "0", " \t\r\n"), 10) catch 0,
-            .enable = isOn(c.formValue("enable")),
+            .enable = form.isOn(c.formValue("enable")),
             .mail = std.mem.trim(u8, c.formValue("mail") orelse "", " \t\r\n"),
             .mobile = std.mem.trim(u8, c.formValue("mobile") orelse "", " \t\r\n"),
             .remark = std.mem.trim(u8, c.formValue("remark") orelse "", " \t\r\n"),
@@ -190,10 +191,6 @@ fn putUser(builder: *zzig.web.ObjectBuilder, row: UserRow, id: i32) !void {
     try builder.put("row", b.finish());
 }
 
-fn isOn(raw: ?[]const u8) bool {
-    const value = raw orelse return false;
-    return std.mem.eql(u8, value, "1") or std.mem.eql(u8, value, "on") or std.mem.eql(u8, value, "true");
-}
 
 /// 后台账号（`Ex1 = 1`）+ 角色名。
 fn listUsers(self: *admin_area.AdminArea, arena: std.mem.Allocator) ![]const zzig.web.Value {
