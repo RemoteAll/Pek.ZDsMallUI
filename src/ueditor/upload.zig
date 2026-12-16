@@ -200,6 +200,9 @@ pub const Uploader = struct {
     }
 
     /// 校验并落盘（扩展名 → 体积 → 路径 → 写入）。
+    ///
+    /// **原样写入输入字节，不做任何图片压缩 / 缩放 / 重编码**（用户口径 2026-12-16：
+    /// 「图片上传不要压缩哦」）；前端上传也必须直接提交原始 File，不得经 canvas 重编码。
     pub fn saveBytes(
         self: Uploader,
         arena: std.mem.Allocator,
@@ -349,10 +352,12 @@ test "上传：成功落盘并返回 URL" {
     try testing.expectEqual(@as(u64, 9), outcome.size);
     try testing.expectEqualStrings("a.png", outcome.title.?);
 
-    // 文件确实落盘
+    // 文件确实落盘，且字节与输入完全一致（不压缩、不重编码）
     const relative = outcome.url.?["/upload/".len..];
     const physical = try std.fmt.allocPrint(arena, "{s}/{s}", .{ env.root, relative });
     try testing.expect(zzig.fsio.exists(testing.io, physical));
+    const written = try zzig.fsio.readFileAlloc(testing.io, arena, physical, 1024);
+    try testing.expectEqualStrings("\x89PNG-data", written);
 }
 
 test "上传：扩展名不在白名单被拒（空列表全拒）" {
