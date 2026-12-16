@@ -98,14 +98,14 @@
                         <dl>
                             <dt>@T("站点Logo")</dt>
                             <dd>
-                                <div id="logoDropzone" class="logo-dropzone">
-                                    <input id="Logo" name="Logo" value="@Model.logo" class="input-txt" type="text" placeholder="@T("图片地址；或点右侧「上传」")">
+                                <div id="logoDropzone" class="logo-dropzone" data-logo-zone data-logo-fallback="">
+                                    <input id="Logo" name="Logo" value="@Model.logo" class="input-txt" type="text" placeholder="@T("图片地址；或点右侧「上传」")" data-logo-input>
                                     <span class="err"></span>
-                                    <input id="logoFile" type="file" accept="image/*" style="display:none">
-                                    <a href="javascript:void(0)" class="dsui-btn-edit" id="logoUploadBtn">@T("上传图片")</a>
+                                    <input id="logoFile" type="file" accept="image/*" style="display:none" data-logo-file>
+                                    <a href="javascript:void(0)" class="dsui-btn-edit" id="logoUploadBtn" data-logo-btn>@T("上传图片")</a>
                                     <p class="logo-tip">@T("可点击「上传图片」选择文件，或把图片直接拖到这个区块上传。") @T("建议正方形 PNG/SVG，高度 32~64 像素；留空则用站点名首字母。")</p>
-                                    <span id="logoUploadMsg" class="logo-msg"></span>
-                                    <img id="logoPreview" class="logo-preview" alt="" src="@Model.logo">
+                                    <span id="logoUploadMsg" class="logo-msg" data-logo-msg></span>
+                                    <img id="logoPreview" class="logo-preview" alt="" src="@Model.logo" data-logo-preview>
                                 </div>
                             </dd>
                         </dl>
@@ -138,6 +138,20 @@
                         <dl>
                             <dt>@T("版权")</dt>
                             <dd><input name="@(tab.id).SiteCopyright" value="@tab.copyright" class="input-txt" type="text"><span class="err"></span></dd>
+                        </dl>
+                        <dl>
+                            <dt>@T("站点Logo")</dt>
+                            <dd>
+                                <div class="logo-dropzone" id="logoDropzone_@(tab.id)" data-logo-zone data-logo-fallback="@Model.logo">
+                                    <input id="Logo_@(tab.id)" name="@(tab.id).Logo" value="@tab.logo" class="input-txt" type="text" placeholder="@T("留空则使用标准 Logo；也可点右侧「上传」")" data-logo-input>
+                                    <span class="err"></span>
+                                    <input type="file" accept="image/*" style="display:none" data-logo-file>
+                                    <a href="javascript:void(0)" class="dsui-btn-edit" data-logo-btn>@T("上传图片")</a>
+                                    <p class="logo-tip">@T("可点击「上传图片」选择文件，或把图片直接拖到这个区块上传；留空则自动使用「标准」处上传的 Logo。")</p>
+                                    <span class="logo-msg" data-logo-msg></span>
+                                    <img class="logo-preview" alt="" src="@tab.logo" data-logo-preview>
+                                </div>
+                            </dd>
                         </dl>
                     </div>
                 </div>
@@ -377,102 +391,128 @@
         }
     })();
 
-    // ————— 站点 Logo 上传（点击 + 拖拽）—————
+    // ————— 站点 Logo 上传（点击 + 拖拽，支持「标准」与每个语言 Tab）—————
     // 复用 UEditor 的图片上传接口（`/fileuploader?action=uploadimage`，返回
     // `{"state":"SUCCESS","url":"/upload/....png"}`），成功只回填 URL + 预览，
     // **不自动保存** —— 与其它字段一致，仍由底部「保存」统一提交。
-    // 拖拽上传复用同一个 `uploadFile(picked)`，不另写一套上传逻辑。
     (function () {
-        var zone = document.getElementById('logoDropzone');
-        var btn = document.getElementById('logoUploadBtn');
-        var file = document.getElementById('logoFile');
-        var input = document.getElementById('Logo');
-        var preview = document.getElementById('logoPreview');
-        var msg = document.getElementById('logoUploadMsg');
-        if (!btn || !file || !input) { return; }
-        var btnLabel = btn.textContent;
+        var zones = document.querySelectorAll('.logo-dropzone');
+        if (!zones.length) { return; }
 
-        function setMsg(text, isErr) {
-            if (!msg) { return; }
-            msg.textContent = text || '';
-            msg.style.color = isErr ? '#f56c6c' : '#909399';
-        }
-        function refresh() {
-            var url = (input.value || '').trim();
-            if (!preview) { return; }
-            if (url) { preview.src = url; preview.style.display = ''; }
-            else { preview.removeAttribute('src'); preview.style.display = 'none'; }
-        }
-        input.addEventListener('change', refresh);
-        refresh();
-
-        var uploading = false;
         function isImageFile(picked) {
             if (!picked) { return false; }
             if (picked.type && picked.type.indexOf('image/') === 0) { return true; }
             return /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(picked.name || '');
         }
-        function uploadFile(picked) {
-            if (!picked) { return; }
-            if (uploading) { setMsg('正在上传，请稍候…', false); return; }
-            if (!isImageFile(picked)) { setMsg('只支持上传图片文件（PNG/JPG/SVG 等）', true); return; }
-            uploading = true;
-            // 直接提交原始 File 字节：不做 canvas 重编码 / 缩放 / 压缩（用户口径：图片上传不要压缩）。
-            var body = new FormData();
-            body.append('upfile', picked);
-            btn.textContent = '上传中…';
-            setMsg('正在上传：' + (picked.name || ''), false);
-            fetch('/fileuploader?action=uploadimage', { method: 'POST', body: body, credentials: 'same-origin' })
-                .then(function (r) {
-                    // **不能直接 r.json()**：WAF 403 是纯文本「请求被安全策略拦截」、网关 502 是 HTML、
-                    // 登录过期会 302 到登录页 —— 直接 json() 只会抛 `SyntaxError: Unexpected token ...`，
-                    // 运维看不出是「哪一层」拒的（2026-12-11 线上踩到：站点 Logo 上传报这个）。
-                    return r.text().then(function (text) {
-                        var parsed = null;
-                        try { parsed = JSON.parse(text); } catch (e) { parsed = null; }
-                        if (parsed) { return parsed; }
-                        var snippet = (text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
-                        throw new Error('HTTP ' + r.status + (snippet ? '：' + snippet : '（空响应体）'));
-                    });
-                })
-                .then(function (data) {
-                    uploading = false;
-                    if (data && (data.state === 'SUCCESS' || data.state === 'SUCCESS ') && data.url) {
-                        input.value = data.url;
-                        refresh();
-                        btn.textContent = btnLabel;
-                        setMsg('已上传（记得点底部「保存」）：' + data.url, false);
-                    } else {
-                        btn.textContent = btnLabel;
-                        setMsg('上传失败：' + ((data && (data.state || data.message)) || '未知原因'), true);
-                    }
-                })
-                .catch(function (err) {
-                    uploading = false;
-                    btn.textContent = btnLabel;
-                    setMsg('上传失败：' + err, true);
-                });
+        function hasFiles(e) {
+            var dt = e.dataTransfer;
+            if (!dt) { return false; }
+            if (dt.types) {
+                for (var i = 0; i < dt.types.length; i++) {
+                    if (dt.types[i] === 'Files') { return true; }
+                }
+            }
+            return !!(dt.files && dt.files.length);
         }
 
-        btn.addEventListener('click', function () { file.click(); });
-        file.addEventListener('change', function () {
-            var picked = file.files && file.files[0];
-            if (!picked) { return; }
-            uploadFile(picked);
-            file.value = '';
-        });
-
-        if (zone) {
-            function hasFiles(e) {
+        // 拖到区块外时不要让浏览器直接打开图片、丢掉当前设置页（全局注册一次，不随语言数量重复绑定）
+        ['dragover', 'drop'].forEach(function (name) {
+            document.addEventListener(name, function (e) {
                 var dt = e.dataTransfer;
-                if (!dt) { return false; }
-                if (dt.types) {
-                    for (var i = 0; i < dt.types.length; i++) {
-                        if (dt.types[i] === 'Files') { return true; }
+                if (!dt || !dt.types) { return; }
+                for (var i = 0; i < dt.types.length; i++) {
+                    if (dt.types[i] === 'Files') {
+                        e.preventDefault();
+                        break;
                     }
                 }
-                return !!(dt.files && dt.files.length);
+            });
+        });
+
+        Array.prototype.forEach.call(zones, function (zone) {
+            var btn = zone.querySelector('[data-logo-btn]');
+            var file = zone.querySelector('[data-logo-file]');
+            var input = zone.querySelector('[data-logo-input]');
+            var preview = zone.querySelector('[data-logo-preview]');
+            var msg = zone.querySelector('[data-logo-msg]');
+            if (!btn || !file || !input) { return; }
+            var btnLabel = btn.textContent;
+            var fallback = zone.getAttribute('data-logo-fallback') || '';
+
+            function setMsg(text, isErr) {
+                if (!msg) { return; }
+                msg.textContent = text || '';
+                msg.style.color = isErr ? '#f56c6c' : '#909399';
             }
+            function refresh() {
+                var url = (input.value || '').trim();
+                if (!preview) { return; }
+                var show = url || fallback;
+                if (show) {
+                    preview.src = show;
+                    preview.style.display = '';
+                    preview.style.opacity = (!url && fallback) ? '0.45' : '';
+                } else {
+                    preview.removeAttribute('src');
+                    preview.style.display = 'none';
+                    preview.style.opacity = '';
+                }
+            }
+            input.addEventListener('change', refresh);
+            input.addEventListener('input', refresh);
+            refresh();
+
+            var uploading = false;
+            function uploadFile(picked) {
+                if (!picked) { return; }
+                if (uploading) { setMsg('正在上传，请稍候…', false); return; }
+                if (!isImageFile(picked)) { setMsg('只支持上传图片文件（PNG/JPG/SVG 等）', true); return; }
+                uploading = true;
+                // 直接提交原始 File 字节：不做 canvas 重编码 / 缩放 / 压缩（用户口径：图片上传不要压缩）。
+                var body = new FormData();
+                body.append('upfile', picked);
+                btn.textContent = '上传中…';
+                setMsg('正在上传：' + (picked.name || ''), false);
+                fetch('/fileuploader?action=uploadimage', { method: 'POST', body: body, credentials: 'same-origin' })
+                    .then(function (r) {
+                        // **不能直接 r.json()**：WAF 403 是纯文本「请求被安全策略拦截」、网关 502 是 HTML、
+                        // 登录过期会 302 到登录页 —— 直接 json() 只会抛 `SyntaxError: Unexpected token ...`，
+                        // 运维看不出是「哪一层」拒的（2026-12-11 线上踩到：站点 Logo 上传报这个）。
+                        return r.text().then(function (text) {
+                            var parsed = null;
+                            try { parsed = JSON.parse(text); } catch (e) { parsed = null; }
+                            if (parsed) { return parsed; }
+                            var snippet = (text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+                            throw new Error('HTTP ' + r.status + (snippet ? '：' + snippet : '（空响应体）'));
+                        });
+                    })
+                    .then(function (data) {
+                        uploading = false;
+                        if (data && (data.state === 'SUCCESS' || data.state === 'SUCCESS ') && data.url) {
+                            input.value = data.url;
+                            refresh();
+                            btn.textContent = btnLabel;
+                            setMsg('已上传（记得点底部「保存」）：' + data.url, false);
+                        } else {
+                            btn.textContent = btnLabel;
+                            setMsg('上传失败：' + ((data && (data.state || data.message)) || '未知原因'), true);
+                        }
+                    })
+                    .catch(function (err) {
+                        uploading = false;
+                        btn.textContent = btnLabel;
+                        setMsg('上传失败：' + err, true);
+                    });
+            }
+
+            btn.addEventListener('click', function () { file.click(); });
+            file.addEventListener('change', function () {
+                var picked = file.files && file.files[0];
+                if (!picked) { return; }
+                uploadFile(picked);
+                file.value = '';
+            });
+
             ['dragenter', 'dragover'].forEach(function (name) {
                 zone.addEventListener(name, function (e) {
                     if (!hasFiles(e)) { return; }
@@ -500,19 +540,6 @@
                     return;
                 }
                 uploadFile(picked);
-            });
-        }
-        // 拖到区块外时不要让浏览器直接打开图片、丢掉当前设置页
-        ['dragover', 'drop'].forEach(function (name) {
-            document.addEventListener(name, function (e) {
-                var dt = e.dataTransfer;
-                if (!dt || !dt.types) { return; }
-                for (var i = 0; i < dt.types.length; i++) {
-                    if (dt.types[i] === 'Files') {
-                        e.preventDefault();
-                        break;
-                    }
-                }
             });
         });
     })();
