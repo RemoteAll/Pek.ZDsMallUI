@@ -117,6 +117,10 @@ pub const AdminArea = struct {
     instance_path: ?[]const u8 = null,
     /// 未命中区域名时的兜底处理器（可选）：站点注入自己的 404 页，避免访客看到 JSON。
     not_found: ?zzig.web.Handler = null,
+    /// 应用静态资源服务（`mount` 时注入）：`/{area}` 动态单段路由会匹配所有单段路径，
+    /// 非区域名请求先尝试下发 `wwwroot/` 根级真实文件（如 `WW_verify_*.txt` / `favicon.ico`），
+    /// 未命中再走站点 404 —— 否则根目录静态文件永远被区域路由吃掉。
+    static_files: ?*zzig.web.StaticFiles = null,
     /// 已挂载的控制器（生命周期由本对象持有）
     controllers: std.ArrayList(*controller_mod.Controller) = .empty,
     /// 退役的旧快照（读线程可能还在用，延迟到 `deinit` 释放）
@@ -474,6 +478,8 @@ pub const AdminArea = struct {
     pub fn mount(self: *AdminArea, app: *zzig.web.App) !void {
         // 动态段 `{area}`：区域名可在运行期改（配合配置热加载），旧地址由 `guarded` 拦截为 404
         const segment = "{area}";
+        // 记住应用静态资源：`/{area}` 单段兜底前先尝试 `wwwroot` 根级文件（见 areaRootCall）
+        self.static_files = &app.statics;
 
         // 鉴权中间件先于控制器生效：解析 Cookie / Bearer 写入链路状态（`auth.uid` / `user`）
         if (self.auth) |auth| try app.useMiddleware(auth.middleware());
@@ -844,6 +850,11 @@ pub const AdminArea = struct {
         // 访客输错网址就只能看到一屏 `{"code":404}`。站点可以注入自己的 404 页处理器
         // （`setNotFoundHandler`）把页面请求交给前端渲染。
         if (!std.ascii.eqlIgnoreCase(segment, self.areaName())) {
+            // 单段路径也可能是 `wwwroot/` 根级真实文件（域名校验 txt / favicon 等）：
+            // 静态资源命中优先于「未知区域」的 404，否则这类文件永远打不开。
+            if (self.static_files) |files| {
+                if (try files.serveRequest(c.arena, c.req)) |response| return response;
+            }
             if (self.not_found) |handler| return handler.call(handler.ctx, c);
             return router.Response.notFound();
         }
