@@ -17,7 +17,10 @@
 //!   所以 `Builtin.key` 保留为**视图别名**（`menu.console`），`Builtin.zh` 就是**对外键**。
 
 const std = @import("std");
+const log = @import("./log_tag.zig");
 const zzig = @import("zzig");
+
+const cache_version = @import("cache_version.zig");
 
 const sqlite = zzig.db.sqlite;
 const value = zzig.web.value;
@@ -319,8 +322,7 @@ pub const Store = struct {
         self.mutex.unlock();
 
         if (self.db_path) |p| {
-            self.ensureSeedResources(p) catch |e| zzig.Logger.warn(
-                "[ZDsMallUI] 项目文案落库失败（{s}）：后台语言包页看不到这些键",
+            self.ensureSeedResources(p) catch |e| log.warn("项目文案落库失败（{s}）：后台语言包页看不到这些键",
                 .{@errorName(e)},
             );
         }
@@ -353,6 +355,10 @@ pub const Store = struct {
     fn clearLangPairsLocked(self: *Store) void {
         for (self.lang_pairs.items) |entry| self.allocator.free(entry.items);
         self.lang_pairs.clearRetainingCapacity();
+        // 语言包快照被清空 → 依赖它的派生缓存（如菜单树）一并失效。
+        // bump 放这里而不是 `reload`：`setExtraStrings` / `reload` 都会走到这里，
+        // 而它们都是「语言包变了」的入口。
+        cache_version.bump();
     }
 
     fn freeAllLocked(self: *Store) void {
@@ -404,7 +410,7 @@ pub const Store = struct {
         var lib = try sqlite.Lib.load(self.allocator);
         defer lib.deinit();
         var db = sqlite.Db.openWithOptions(&lib, db_path, .{ .busy_timeout_ms = 5000 }) catch |e| {
-            zzig.Logger.warn("[ZDsMallUI] 多语言库打开失败（{s}，路径 {s}）", .{ @errorName(e), db_path });
+            log.warn("多语言库打开失败（{s}，路径 {s}）", .{ @errorName(e), db_path });
             return e;
         };
         defer db.close();
@@ -433,7 +439,7 @@ pub const Store = struct {
                 });
             }
         } else |err| {
-            zzig.Logger.warn("[ZDsMallUI] 读取多语言失败（{s}）：语言列表按内置处理", .{@errorName(err)});
+            log.warn("读取多语言失败（{s}）：语言列表按内置处理", .{@errorName(err)});
         }
 
         var resources: std.StringHashMapUnmanaged(std.StringHashMapUnmanaged([]const u8)) = .empty;
@@ -458,7 +464,7 @@ pub const Store = struct {
                 }
             }
         } else |err| {
-            zzig.Logger.warn("[ZDsMallUI] 读取语言包失败（{s}）：全部按内置文案处理", .{@errorName(err)});
+            log.warn("读取语言包失败（{s}）：全部按内置文案处理", .{@errorName(err)});
         }
 
         self.freeAllLocked();
@@ -475,7 +481,7 @@ pub const Store = struct {
         } else {
             // 老库：补齐预置清单里缺失的语言（只补缺、不覆盖已改过的启用状态）
             const added = self.ensureMissingSeedLanguages(db_path) catch |err| blk: {
-                zzig.Logger.warn("[ZDsMallUI] 补齐预置语言失败（{s}）：语言列表保持现状", .{@errorName(err)});
+                log.warn("补齐预置语言失败（{s}）：语言列表保持现状", .{@errorName(err)});
                 break :blk false;
             };
             if (added) try self.reload();
@@ -492,7 +498,7 @@ pub const Store = struct {
         if (!self.resources_seeded and self.resources.count() == 0) {
             self.resources_seeded = true;
             self.ensureSeedResources(db_path) catch |err| {
-                zzig.Logger.warn("[ZDsMallUI] 语言包初始化失败（{s}）：列表仍会显示内置文案（只读）", .{@errorName(err)});
+                log.warn("语言包初始化失败（{s}）：列表仍会显示内置文案（只读）", .{@errorName(err)});
             };
             try self.reload();
         }
@@ -525,7 +531,7 @@ pub const Store = struct {
                 });
             }
         } else |err| {
-            zzig.Logger.warn("[ZDsMallUI] 语言包初始化：读语言表失败（{s}）", .{@errorName(err)});
+            log.warn("语言包初始化：读语言表失败（{s}）", .{@errorName(err)});
             return err;
         }
         if (targets.items.len == 0) return;
@@ -563,8 +569,7 @@ pub const Store = struct {
                 rows_written += 1;
             }
         }
-        zzig.Logger.info(
-            "[ZDsMallUI] 语言包初始化：{d} 种语言 × {d} 条文案（内置 + 项目）已同步（写入 {d} 行，冲突不改；之后每行可编辑 / 删除）",
+        log.info("语言包初始化：{d} 种语言 × {d} 条文案（内置 + 项目）已同步（写入 {d} 行，冲突不改；之后每行可编辑 / 删除）",
             .{ targets.items.len, BUILTIN_STRINGS.len + self.extra.len, rows_written },
         );
     }
@@ -607,8 +612,7 @@ pub const Store = struct {
         for (SEED_LANGUAGES) |row| {
             if (try self.insertSeedLanguage(&db, row)) inserted += 1;
         }
-        zzig.Logger.info(
-            "[ZDsMallUI] 已初始化多语言：{d} 种预置语言（仅「简体中文」启用，其余在「语言包」里按需开启）",
+        log.info("已初始化多语言：{d} 种预置语言（仅「简体中文」启用，其余在「语言包」里按需开启）",
             .{inserted},
         );
     }
@@ -645,7 +649,7 @@ pub const Store = struct {
                 try existing.put(self.allocator, key, {});
             }
         } else |err| {
-            zzig.Logger.warn("[ZDsMallUI] 补齐预置语言：读语言表失败（{s}）", .{@errorName(err)});
+            log.warn("补齐预置语言：读语言表失败（{s}）", .{@errorName(err)});
             return false;
         }
 
@@ -655,7 +659,7 @@ pub const Store = struct {
             if (try self.insertSeedLanguage(&db, row)) inserted += 1;
         }
         if (inserted > 0) {
-            zzig.Logger.info("[ZDsMallUI] 语言表补齐预置语言 {d} 种（默认停用，按需在「语言包」开启）", .{inserted});
+            log.info("语言表补齐预置语言 {d} 种（默认停用，按需在「语言包」开启）", .{inserted});
         }
         return inserted > 0;
     }

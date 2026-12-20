@@ -9,12 +9,14 @@
 //! - `DisplayName` 就是语言包键（中文源文），与视图里的 `@T("…")` 同一套回退。
 
 const std = @import("std");
+const log = @import("../../../src/log_tag.zig");
 const zzig = @import("zzig");
 const form = @import("../../../src/deps.zig").form;
 const zcode = @import("zcode");
 
 const admin_area = @import("AdminArea.zig");
 const menu_db = @import("../../../src/deps.zig").menu_db;
+const cache_version = @import("../../../src/cache_version.zig");
 
 const router = zzig.web.router;
 const ActionResult = zzig.web.controller.ActionResult;
@@ -39,7 +41,7 @@ pub const MenuController = struct {
         try buildBase(self, &builder, c, "菜单管理");
 
         const rows = listMenus(self, arena) catch |err| blk: {
-            zzig.Logger.err("[ZDsMallUI] 读取菜单失败：{s}", .{@errorName(err)});
+            log.err("读取菜单失败：{s}", .{@errorName(err)});
             break :blk @as([]const zzig.web.Value, &.{});
         };
         try builder.list("rows", rows);
@@ -112,12 +114,14 @@ pub const MenuController = struct {
                 else => "保存失败，请查看日志",
             };
             if (err != error.OutOfMemory) {
-                zzig.Logger.warn("[ZDsMallUI] 保存菜单失败（id={d}, name={s}）：{s}", .{ input.id, input.name, @errorName(err) });
+                log.warn("保存菜单失败（id={d}, name={s}）：{s}", .{ input.id, input.name, @errorName(err) });
             }
             return renderSaveError(self, c, input, message);
         };
 
         const route = try self.routePrefix(arena);
+        // 菜单表变了 → 菜单树缓存作废（见 `cache_version`）
+        cache_version.bump();
         return .{ .response = try router.Response.redirectAlloc(arena, try std.fmt.allocPrint(arena, "{s}/menu/index?saved=1", .{route})) };
     }
 
@@ -131,13 +135,14 @@ pub const MenuController = struct {
 
         if (id == 0) return .{ .response = try router.Response.redirectAlloc(arena, try std.fmt.allocPrint(arena, "{s}?denied=1", .{back})) };
         _ = removeMenu(self, id) catch |err| {
-            zzig.Logger.warn("[ZDsMallUI] 删除菜单失败（Id={d}）：{s}", .{ id, @errorName(err) });
+            log.warn("删除菜单失败（Id={d}）：{s}", .{ id, @errorName(err) });
             const flag = switch (err) {
                 error.HasChildren => "children",
                 else => "denied",
             };
             return .{ .response = try router.Response.redirectAlloc(arena, try std.fmt.allocPrint(arena, "{s}?{s}=1", .{ back, flag })) };
         };
+        cache_version.bump();
         return .{ .response = try router.Response.redirectAlloc(arena, try std.fmt.allocPrint(arena, "{s}?deleted=1", .{back})) };
     }
 };
@@ -199,7 +204,6 @@ fn putMenu(builder: *zzig.web.ObjectBuilder, row: MenuRow, id: i32) !void {
     try b.str("remark", row.remark);
     try builder.put("row", b.finish());
 }
-
 
 /// 目录 + 其下菜单，按 `Sort`、`ID` 升序平铺（视图用 `level` 缩进）。
 fn listMenus(self: *admin_area.AdminArea, arena: std.mem.Allocator) ![]const zzig.web.Value {

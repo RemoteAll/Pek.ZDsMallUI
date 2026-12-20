@@ -13,6 +13,7 @@
 //! 默认 `Admin`，消费方在装配时改成自己的区域名（如 `Biz`）即可。
 
 const std = @import("std");
+const log = @import("../../../src/log_tag.zig");
 const zzig = @import("zzig");
 const zcode = @import("zcode");
 
@@ -37,6 +38,7 @@ const menu_mod = @import("../../../src/deps.zig").menu;
 const router = zzig.web.router;
 const controller_mod = zzig.web.controller;
 const ActionResult = zzig.web.controller.ActionResult;
+const cache_version = @import("../../../src/cache_version.zig");
 
 /// 默认后台区域名（与 C# 默认 `Admin` 一致）。
 pub const DEFAULT_ADMIN_AREA = area_mod.DEFAULT_AREA;
@@ -60,6 +62,17 @@ pub fn homeRoute(allocator: std.mem.Allocator, area_name: []const u8) ![]u8 {
 pub const AreaState = struct {
     area: []const u8,
     home: []const u8,
+};
+
+/// 菜单树缓存条目（见 [`AdminArea.menu_cache`]）。
+///
+/// `prefix` 与 `value` 的内存都在 `arena` 里，所以释放 arena 就把整条释放干净。
+pub const MenuCacheEntry = struct {
+    prefix: []const u8,
+    culture_id: i32,
+    version: u64,
+    arena: *std.heap.ArenaAllocator,
+    value: zzig.web.Value,
 };
 
 /// 后台 Area（区域级状态 + 控制器挂载）。
@@ -125,6 +138,15 @@ pub const AdminArea = struct {
     controllers: std.ArrayList(*controller_mod.Controller) = .empty,
     /// 退役的旧快照（读线程可能还在用，延迟到 `deinit` 释放）
     retired_states: std.ArrayList(*AreaState) = .empty,
+    /// 菜单树缓存（`menuGroups`）：每个后台页都要菜单，而菜单改动极少。
+    ///
+    /// 键 = `(area_prefix, culture_id, 内容版本)`；值存在独立的 `ArenaAllocator` 里
+    /// （整棵树只读，命中时**零分配**直接返回）。版本来自 `cache_version.current()`：
+    /// 菜单表写入（`menu_db.seedFromRegistry` / `MenuController.save|delete`）与
+    /// 语言包刷新（`clearLangPairsLocked`）都会 `bump()` → 下个请求自然重建。
+    menu_cache: std.ArrayListUnmanaged(MenuCacheEntry) = .empty,
+    /// 已失效但可能仍被并发请求引用的旧缓存 arena（延迟释放，上限 16 份）
+    menu_cache_retired: std.ArrayListUnmanaged(*std.heap.ArenaAllocator) = .empty,
     /// 站点设置保存成功后的回调（业务侧用来把库值回写配置文件、刷缓存等）。
     ///
     /// 为什么放在这里：`ConfigController` 只负责「校验 → 写库」，
@@ -229,6 +251,16 @@ pub const AdminArea = struct {
 
     /// 释放控制器与自有字符串。
     pub fn deinit(self: *AdminArea) void {
+        for (self.menu_cache.items) |entry| {
+            entry.arena.deinit();
+            self.allocator.destroy(entry.arena);
+        }
+        self.menu_cache.deinit(self.allocator);
+        for (self.menu_cache_retired.items) |arena| {
+            arena.deinit();
+            self.allocator.destroy(arena);
+        }
+        self.menu_cache_retired.deinit(self.allocator);
         for (self.controllers.items) |ctrl| {
             ctrl.deinit();
             self.allocator.destroy(ctrl);
@@ -370,13 +402,93 @@ pub const AdminArea = struct {
         const culture_id = self.languageIdFor(user_name);
 
         if (self.menu_store) |db| {
-            const from_db = menu_db_mod.buildValue(db, arena, prefix, store, culture_id) catch |err| blk: {
-                zzig.Logger.warn("[ZDsMallUI] 从 Menu 表构建菜单失败，回退内存注册表：{s}", .{@errorName(err)});
-                break :blk null;
-            };
-            if (from_db) |groups| return groups;
+            // 缓存命中：零分配直接返回（菜单树改动极少，每页却都要）——
+            // 2026-12-20 实测：缓存前 `groups` 段 139~144 µs（列索引优化后）。
+            const me: *AdminArea = @constCast(self);
+            const version = cache_version.current();
+            if (me.menuCacheLookup(prefix, culture_id, version)) |cached| return cached;
+
+            const arena_ptr = me.allocator.create(std.heap.ArenaAllocator) catch null;
+            if (arena_ptr) |ap| {
+                ap.* = std.heap.ArenaAllocator.init(me.allocator);
+                const cache_arena = ap.allocator();
+                const from_db = menu_db_mod.buildValue(db, cache_arena, prefix, store, culture_id) catch |err| blk: {
+                    log.warn("从 Menu 表构建菜单失败，回退内存注册表：{s}", .{@errorName(err)});
+                    break :blk null;
+                };
+                if (from_db) |groups| {
+                    me.menuCacheStore(cache_arena, prefix, culture_id, version, ap, groups);
+                    return groups;
+                }
+                // 表里没菜单（回退注册表）：不缓存，直接释放
+                ap.deinit();
+                me.allocator.destroy(ap);
+            }
         }
         return registry.build(arena, prefix, store, culture_id);
+    }
+
+    fn menuCacheLookup(self: *AdminArea, prefix: []const u8, culture_id: i32, version: u64) ?zzig.web.Value {
+        for (self.menu_cache.items) |entry| {
+            if (entry.version != version) continue;
+            if (entry.culture_id != culture_id) continue;
+            if (!std.mem.eql(u8, entry.prefix, prefix)) continue;
+            return entry.value;
+        }
+        return null;
+    }
+
+    fn menuCacheStore(
+        self: *AdminArea,
+        cache_arena: std.mem.Allocator,
+        prefix: []const u8,
+        culture_id: i32,
+        version: u64,
+        arena: *std.heap.ArenaAllocator,
+        groups: zzig.web.Value,
+    ) void {
+        const owned_prefix = cache_arena.dupe(u8, prefix) catch {
+            self.retireMenuArena(arena);
+            return;
+        };
+        // 同 key 替换 + 过期版本淘汰
+        var i: usize = self.menu_cache.items.len;
+        while (i > 0) {
+            i -= 1;
+            const entry = self.menu_cache.items[i];
+            const same_key = entry.culture_id == culture_id and std.mem.eql(u8, entry.prefix, owned_prefix);
+            if (entry.version != version or same_key) {
+                self.retireMenuArena(entry.arena);
+                _ = self.menu_cache.orderedRemove(i);
+            }
+        }
+        // 上限 8 条（超出淘汰最旧的）
+        while (self.menu_cache.items.len >= 8) {
+            const old = self.menu_cache.orderedRemove(0);
+            self.retireMenuArena(old.arena);
+        }
+        self.menu_cache.append(self.allocator, .{
+            .prefix = owned_prefix,
+            .culture_id = culture_id,
+            .version = version,
+            .arena = arena,
+            .value = groups,
+        }) catch {
+            self.retireMenuArena(arena);
+        };
+    }
+
+    /// 旧缓存 arena 延迟释放：并发请求的并发读可能还在用它（后台已串行化，但不多花钱买保险）。
+    fn retireMenuArena(self: *AdminArea, arena: *std.heap.ArenaAllocator) void {
+        if (self.menu_cache_retired.items.len >= 16) {
+            const old = self.menu_cache_retired.orderedRemove(0);
+            old.deinit();
+            self.allocator.destroy(old);
+        }
+        self.menu_cache_retired.append(self.allocator, arena) catch {
+            arena.deinit();
+            self.allocator.destroy(arena);
+        };
     }
 
     /// 登录页路径（`/{area}/login/index`）。
@@ -406,8 +518,7 @@ pub const AdminArea = struct {
         // 内置视图不落盘：换名后把内置源按新区域名重新注册即可立即生效
         // （渲染候选里仍保留 `Admin` 回退，所以注册成哪个名字都不会丢视图）。
         views_mod.registerDefaults(&self.views.renderer, normalized) catch |err| blk: {
-            zzig.Logger.warn(
-                "[ZDsMallUI] 区域 {s} 内置视图注册失败（{s}）：该区域首个请求可能回退到 Admin 视图",
+            log.warn("区域 {s} 内置视图注册失败（{s}）：该区域首个请求可能回退到 Admin 视图",
                 .{ normalized, @errorName(err) },
             );
             break :blk {};
@@ -615,7 +726,7 @@ pub const AdminArea = struct {
         const registry = self.menus orelse return;
         for (decls) |decl| {
             registry.addItem(decl) catch |err| {
-                zzig.Logger.warn("[ZDsMallUI] 注册控制器菜单失败（{s}）：{s}", .{ decl.name, @errorName(err) });
+                log.warn("注册控制器菜单失败（{s}）：{s}", .{ decl.name, @errorName(err) });
                 continue;
             };
             if (self.menu_store) |st| {
@@ -993,7 +1104,7 @@ pub fn renderView(
             break :blk .{ .response = adminHtml(c.arena, try injectTimings(c.arena, html, total_us, calc_us, render_us)) };
         },
         .fail => |message| blk: {
-            zzig.Logger.err("[ZDsMallUI] {s}", .{message});
+            log.err("{s}", .{message});
             const envelope = try controller_mod.jsonResult(c.arena, 500, message, null);
             break :blk .{ .response = envelope };
         },
@@ -1202,7 +1313,7 @@ pub fn renderPrompt(
     return switch (self.views.renderShared(c.arena, "Prompt", builder.finish())) {
         .html => |html| .{ .response = router.Response.html(html) },
         .fail => |detail| blk: {
-            zzig.Logger.err("[ZDsMallUI] {s}", .{detail});
+            log.err("{s}", .{detail});
             const envelope = try controller_mod.jsonResult(c.arena, 500, detail, null);
             break :blk .{ .response = envelope };
         },

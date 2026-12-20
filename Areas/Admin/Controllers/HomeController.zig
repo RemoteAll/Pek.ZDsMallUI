@@ -6,6 +6,7 @@
 //! | `GET /{area}/home/dashboard` | 框架内欢迎页（C# `Main/Index`） |
 
 const std = @import("std");
+const log = @import("../../../src/log_tag.zig");
 const zzig = @import("zzig");
 
 const area_mod = @import("../../../src/deps.zig").area;
@@ -63,13 +64,13 @@ pub const HomeController = struct {
             return .{ .response = try router.Response.redirectAlloc(c.arena, back) };
         };
         const target = store.find(culture) orelse {
-            zzig.Logger.warn("[ZDsMallUI] 切换语言失败：语言代码 {s} 不存在", .{culture});
+            log.warn("切换语言失败：语言代码 {s} 不存在", .{culture});
             return .{ .response = try router.Response.redirectAlloc(c.arena, back) };
         };
         const user = admin_area.currentUser(c);
         if (user.len > 0) {
             self.backend.setLanguageId(user, target.id);
-            zzig.Logger.info("[ZDsMallUI] 用户 {s} 的后台语言切换为 {s}", .{ user, target.code });
+            log.info("用户 {s} 的后台语言切换为 {s}", .{ user, target.code });
         }
         return .{ .response = try router.Response.redirectAlloc(c.arena, back) };
     }
@@ -110,12 +111,12 @@ pub const HomeController = struct {
         }
 
         const ok = self.backend.changePassword(c.arena, user, old_password, password) catch |err| {
-            zzig.Logger.err("[ZDsMallUI] 修改密码失败（用户 {s}）：{s}", .{ user, @errorName(err) });
+            log.err("修改密码失败（用户 {s}）：{s}", .{ user, @errorName(err) });
             return renderModifyPw(self, c, "修改失败，请查看后台日志", "");
         };
         if (!ok) return renderModifyPw(self, c, "原密码不正确", "");
 
-        zzig.Logger.info("[ZDsMallUI] 用户 {s} 已修改密码", .{user});
+        log.info("用户 {s} 已修改密码", .{user});
         const route = try area_mod.routePrefix(c.arena, self.areaName());
         const location = try std.fmt.allocPrint(c.arena, "{s}/home/dashboard", .{route});
         return .{ .response = try router.Response.redirectAlloc(c.arena, location) };

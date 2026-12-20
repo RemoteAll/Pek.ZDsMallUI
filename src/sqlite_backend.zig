@@ -19,6 +19,7 @@
 //! 早期「每请求 openSession」实测单条 INSERT ~1.1s，所以这里只开一次，用 `mutex` 串行化。
 
 const std = @import("std");
+const log = @import("./log_tag.zig");
 const zzig = @import("zzig");
 const zcode = @import("zcode");
 
@@ -174,7 +175,7 @@ pub const SqliteBackend = struct {
         self.* = .{ .allocator = allocator, .io = io, .dal = undefined, .session = undefined, .model_arena = model_arena, .model_options = options };
 
         self.dal = zcode.Dal.initWithModel(allocator, conn_str, model) catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 打开数据库失败（{s}）：连接串 {s}", .{ @errorName(e), conn_str });
+            log.err("打开数据库失败（{s}）：连接串 {s}", .{ @errorName(e), conn_str });
             return e;
         };
         errdefer self.dal.deinit();
@@ -186,7 +187,7 @@ pub const SqliteBackend = struct {
         try attachMissingModelConnections(&self.dal, conn_str);
 
         const s = self.dal.openSession() catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 建立数据库会话失败（{s}）：连接串 {s}", .{ @errorName(e), conn_str });
+            log.err("建立数据库会话失败（{s}）：连接串 {s}", .{ @errorName(e), conn_str });
             return e;
         };
         const sp = try allocator.create(zcode.Session);
@@ -198,22 +199,21 @@ pub const SqliteBackend = struct {
         }
 
         const report = self.dal.syncSchema(self.session) catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 同步表结构失败（{s}）：连接串 {s}", .{ @errorName(e), conn_str });
+            log.err("同步表结构失败（{s}）：连接串 {s}", .{ @errorName(e), conn_str });
             return e;
         };
         if (report.tables_created > 0 or report.columns_added > 0 or report.indexes_created > 0) {
-            zzig.Logger.info(
-                "[ZDsMallUI] 表结构已同步（Membership+框架+项目）：新建表 {d} / 补列 {d} / 建索引 {d}",
+            log.info("表结构已同步（Membership+框架+项目）：新建表 {d} / 补列 {d} / 建索引 {d}",
                 .{ report.tables_created, report.columns_added, report.indexes_created },
             );
         }
-        zzig.Logger.info("[ZDsMallUI] 数据库就绪：{s} / {d} 张表", .{ @tagName(self.dal.opts.provider), self.dal.model.tables.len });
+        log.info("数据库就绪：{s} / {d} 张表", .{ @tagName(self.dal.opts.provider), self.dal.model.tables.len });
 
         try self.seedDefaultUser();
         // 角色 seed 失败**不能让整个后端起不来**（用户数据比内置角色重要）：
         // 记一条 warn，后台角色页会显示为空，手动新增即可。
         self.seedDefaultRoles() catch |err| {
-            zzig.Logger.warn("[ZDsMallUI] 初始化内置角色失败（{s}）：角色列表可能为空，可在后台手动新增", .{@errorName(err)});
+            log.warn("初始化内置角色失败（{s}）：角色列表可能为空，可在后台手动新增", .{@errorName(err)});
         };
         try self.ensureAllUserDetails();
         return self;
@@ -384,7 +384,7 @@ pub const SqliteBackend = struct {
                 zcode.dbtable.field("UpdateTime", .{ .datetime = now }),
             });
         }
-        zzig.Logger.info("[ZDsMallUI] 已初始化 {d} 个内置角色（超级管理员 / 管理员 / 普通用户）", .{rows.len});
+        log.info("已初始化 {d} 个内置角色（超级管理员 / 管理员 / 普通用户）", .{rows.len});
     }
 
     /// 超级管理员角色的 ID（按名字查；查不到回退 1）。默认账号的 `User.RoleID` 用它。
@@ -420,7 +420,7 @@ pub const SqliteBackend = struct {
         if (count > 0) return;
 
         const hashed = password.hash(self.allocator, self.io, "admin123") catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 生成默认口令散列失败（{s}）", .{@errorName(e)});
+            log.err("生成默认口令散列失败（{s}）", .{@errorName(e)});
             return e;
         };
         defer self.allocator.free(hashed);
@@ -441,7 +441,7 @@ pub const SqliteBackend = struct {
         };
         const id = try zcode.entity.insert(&self.dal, &user, self.session);
         try self.ensureUserDetailLocked(id);
-        zzig.Logger.warn("[ZDsMallUI] 已创建默认账号 admin / admin123（**生产环境请立即修改**）", .{});
+        log.warn("已创建默认账号 admin / admin123（**生产环境请立即修改**）", .{});
     }
 
     /// 保证 `UserDetail` 有对应行（C# 的 1:1 扩展表；后台界面语言存在 `LanguageId`）。
@@ -659,7 +659,7 @@ pub const SqliteBackend = struct {
         sets[n] = zcode.dbtable.field("Online", .{ .int = 1 });
         n += 1;
         _ = ref.updateOne(self.session, sets[0..n], &wu, user.ID) catch |e| {
-            zzig.Logger.warn("[ZDsMallUI] 更新用户 {s} 的登录信息失败（{s}）", .{ user.Name, @errorName(e) });
+            log.warn("更新用户 {s} 的登录信息失败（{s}）", .{ user.Name, @errorName(e) });
         };
 
         return .{
@@ -750,7 +750,7 @@ pub const SqliteBackend = struct {
         _ = try wu.eq("ID", .{ .int = users[0].ID });
         const affected = try ref.updateOne(self.session, &.{zcode.dbtable.field("Password", .{ .text = hashed })}, &wu, users[0].ID);
         if (affected == 0) {
-            zzig.Logger.warn("[ZDsMallUI] 改密影响 0 行（用户 {s}）：口令未落库", .{users[0].Name});
+            log.warn("改密影响 0 行（用户 {s}）：口令未落库", .{users[0].Name});
             return false;
         }
         return true;
@@ -787,7 +787,7 @@ pub const SqliteBackend = struct {
         self.session.resetResults();
 
         const user_id = (try self.findUserIdLocked(user_name)) orelse {
-            zzig.Logger.warn("[ZDsMallUI] 写界面语言失败：用户 {s} 不存在", .{user_name});
+            log.warn("写界面语言失败：用户 {s} 不存在", .{user_name});
             return;
         };
         try self.ensureUserDetailLocked(user_id);
@@ -843,14 +843,12 @@ fn attachMissingModelConnections(dal: *zcode.Dal, conn_hint: []const u8) !void {
         const built = try defaultConnectionFor(a, dal, name, conn_hint);
         defer a.free(built);
         dal.attachConnection(name, built) catch |e| {
-            zzig.Logger.warn(
-                "[ZDsMallUI] 自动挂载表级连接 {s} 失败（{s}）：请在配置里为它指定连接串",
+            log.warn("自动挂载表级连接 {s} 失败（{s}）：请在配置里为它指定连接串",
                 .{ name, @errorName(e) },
             );
             return e;
         };
-        zzig.Logger.info(
-            "[ZDsMallUI] 表级连接 {s} 未配置，已自动挂载到 {s}（要换库就在配置里显式写它的连接串）",
+        log.info("表级连接 {s} 未配置，已自动挂载到 {s}（要换库就在配置里显式写它的连接串）",
             .{ name, built },
         );
     }
@@ -864,8 +862,7 @@ fn defaultConnectionFor(
     conn_hint: []const u8,
 ) ![]u8 {
     if (dal.opts.provider != .sqlite) {
-        zzig.Logger.warn(
-            "[ZDsMallUI] 表级连接 {s} 未配置且主库不是 SQLite：暂用主库连接串（数据仍会混在主库）；建议在配置里为它单独指定",
+        log.warn("表级连接 {s} 未配置且主库不是 SQLite：暂用主库连接串（数据仍会混在主库）；建议在配置里为它单独指定",
             .{name},
         );
         return a.dupe(u8, conn_hint);
@@ -890,12 +887,12 @@ fn mergeModel(
     // `membership = false`：不碰 `Member.xml`，只从本库的 Model.xml 起头（表全部由库 + 项目自备）
     var model = if (options.membership)
         zcode.EntityModel.parse(allocator, MEMBER_XML) catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 解析 C# 同源 Member.xml 失败（{s}）：Pek.ZCode 内置模型损坏", .{@errorName(e)});
+            log.err("解析 C# 同源 Member.xml 失败（{s}）：Pek.ZCode 内置模型损坏", .{@errorName(e)});
             return e;
         }
     else
         zcode.EntityModel.parse(allocator, MODEL_XML) catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 解析库内置 Model.xml 失败（{s}）", .{@errorName(e)});
+            log.err("解析库内置 Model.xml 失败（{s}）", .{@errorName(e)});
             return e;
         };
     if (options.membership) try appendTables(allocator, &model, MODEL_XML, "库内置 Model.xml");
@@ -920,26 +917,25 @@ fn mergeEntityTypesInto(model: *zcode.EntityModel, comptime entities: anytype, w
     var members_columns: usize = 0;
     if (with_membership) {
         const members = model.mergeEntityTypes(zcode.membership.entities.all) catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 并入 C# 同源 Membership 实体失败（{s}）：模型不完整，建表可能缺表", .{@errorName(e)});
+            log.err("并入 C# 同源 Membership 实体失败（{s}）：模型不完整，建表可能缺表", .{@errorName(e)});
             return e;
         };
         members_tables = members.tables_added;
         members_columns = members.columns_added;
     }
     const lib = model.mergeEntityTypes(@import("entities/mod.zig").all) catch |e| {
-        zzig.Logger.err("[ZDsMallUI] 并入库内置实体（Config/Session/UserDetail）失败（{s}）", .{@errorName(e)});
+        log.err("并入库内置实体（Config/Session/UserDetail）失败（{s}）", .{@errorName(e)});
         return e;
     };
     const proj = model.mergeEntityTypes(entities) catch |e| {
-        zzig.Logger.err("[ZDsMallUI] 并入项目实体失败（{s}）：请检查 `builder.entities(...)` 的类型列表", .{@errorName(e)});
+        log.err("并入项目实体失败（{s}）：请检查 `builder.entities(...)` 的类型列表", .{@errorName(e)});
         return e;
     };
 
     const tables_added = members_tables + lib.tables_added + proj.tables_added;
     const columns_added = members_columns + lib.columns_added + proj.columns_added;
     if (tables_added > 0 or columns_added > 0) {
-        zzig.Logger.info(
-            "[ZDsMallUI] 实体保底：Model.xml 里缺失但实体仍在用 → 补表 {d} / 补列 {d}",
+        log.info("实体保底：Model.xml 里缺失但实体仍在用 → 补表 {d} / 补列 {d}",
             .{ tables_added, columns_added },
         );
     }
@@ -952,7 +948,7 @@ fn appendTables(
     what: []const u8,
 ) !void {
     const extra = zcode.EntityModel.parse(allocator, xml) catch |e| {
-        zzig.Logger.err("[ZDsMallUI] 解析 {s} 失败（{s}）：请检查 <EntityModel>/<Tables>/<Table> 结构", .{ what, @errorName(e) });
+        log.err("解析 {s} 失败（{s}）：请检查 <EntityModel>/<Tables>/<Table> 结构", .{ what, @errorName(e) });
         return e;
     };
     const merged = try allocator.alloc(zcode.TableMeta, base.tables.len + extra.tables.len);

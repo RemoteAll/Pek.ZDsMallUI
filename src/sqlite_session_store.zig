@@ -10,6 +10,7 @@
 //! 属可选能力，这里不实现（`supportsSets()` 为 false，在线列表降级，**吊销不受影响**）。
 
 const std = @import("std");
+const log = @import("./log_tag.zig");
 const zzig = @import("zzig");
 const zperms = @import("pek_zpermissions");
 
@@ -29,13 +30,13 @@ pub const SqliteSessionStore = struct {
         self.* = .{ .allocator = allocator, .lib = undefined, .db = undefined };
 
         self.lib = sqlite.Lib.load(allocator) catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 会话存储加载 SQLite 失败（{s}）", .{@errorName(e)});
+            log.err("会话存储加载 SQLite 失败（{s}）", .{@errorName(e)});
             return e;
         };
         errdefer self.lib.deinit();
 
         self.db = sqlite.Db.open(&self.lib, path) catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 会话存储打开数据库失败（{s}，{s}）", .{ @errorName(e), path });
+            log.err("会话存储打开数据库失败（{s}，{s}）", .{ @errorName(e), path });
             return e;
         };
         errdefer self.db.close();
@@ -99,7 +100,7 @@ pub const SqliteSessionStore = struct {
         defer arena_state.deinit();
 
         const row = self.queryOne(arena_state.allocator(), "SELECT Value, ExpireAt FROM Session WHERE Key = ?", &.{.{ .text = key }}) catch |e| {
-            zzig.Logger.warn("[ZDsMallUI] 会话读取失败（{s}）：{s}", .{ key, @errorName(e) });
+            log.warn("会话读取失败（{s}）：{s}", .{ key, @errorName(e) });
             return null;
         };
         if (row.names.len == 0) return null;
@@ -126,7 +127,7 @@ pub const SqliteSessionStore = struct {
             "INSERT INTO Session (Key, Value, ExpireAt) VALUES (?, ?, ?) ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value, ExpireAt = excluded.ExpireAt",
             &.{ .{ .text = key }, .{ .text = value }, .{ .int = expire_at } },
         ) catch |e| {
-            zzig.Logger.warn("[ZDsMallUI] 会话写入失败（{s}）：{s}", .{ key, @errorName(e) });
+            log.warn("会话写入失败（{s}）：{s}", .{ key, @errorName(e) });
             return false;
         };
         return true;
@@ -138,7 +139,7 @@ pub const SqliteSessionStore = struct {
         defer self.mutex.unlock();
 
         self.exec("DELETE FROM Session WHERE Key = ?", &.{.{ .text = key }}) catch |e| {
-            zzig.Logger.warn("[ZDsMallUI] 会话删除失败（{s}）：{s}", .{ key, @errorName(e) });
+            log.warn("会话删除失败（{s}）：{s}", .{ key, @errorName(e) });
             return false;
         };
         return true;

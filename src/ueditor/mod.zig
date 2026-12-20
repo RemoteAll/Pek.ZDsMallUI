@@ -13,6 +13,7 @@ pub const path = @import("path.zig");
 pub const upload = @import("upload.zig");
 
 const std = @import("std");
+const log = @import("../log_tag.zig");
 const zzig = @import("zzig");
 const multipart = @import("../multipart.zig");
 
@@ -54,7 +55,7 @@ pub const UeditorService = struct {
     pub fn withConfigPath(self: UeditorService, file_path: []const u8) UeditorService {
         var copy = self;
         copy.config_value = UeditorConfig.fromFile(self.allocator, self.io, file_path) catch |err| {
-            zzig.Logger.warn("[ZDsMallUI] 加载 ueconfig 失败（{s}，{s}），退回内置配置", .{ file_path, @errorName(err) });
+            log.warn("加载 ueconfig 失败（{s}，{s}），退回内置配置", .{ file_path, @errorName(err) });
             return self;
         };
         return copy;
@@ -223,7 +224,7 @@ pub const UeditorService = struct {
 
         if (!outcome.state.isSuccess()) {
             // 失败必须留下可定位日志（含状态与具体原因）
-            zzig.Logger.warn("[ZDsMallUI] UEditor 上传失败：{s}（字段 {s}，路径模板 {s}）", .{
+            log.warn("UEditor 上传失败：{s}（字段 {s}，路径模板 {s}）", .{
                 outcome.err orelse outcome.state.message(),
                 upload_config.field_name,
                 upload_config.path_format,

@@ -4,6 +4,7 @@
 //! 但菜单由业务项目自己 `ui.addMenu(...)` 注册 —— 对齐 C# 在业务项目控制器上标 `[DHMenu]`。
 
 const std = @import("std");
+const log = @import("../../../src/log_tag.zig");
 const zzig = @import("zzig");
 
 const admin_area = @import("AdminArea.zig");
@@ -97,7 +98,7 @@ pub const CultureController = struct {
         const id = std.fmt.parseInt(i32, c.queryValue("id") orelse "", 10) catch 0;
         if (id <= 0) return redirectTo(self, c, "/culture/index", "error=参数 id 无效");
         store.makeDefault(id) catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 设置默认语言失败（id={d}）：{s}", .{ id, @errorName(e) });
+            log.err("设置默认语言失败（id={d}）：{s}", .{ id, @errorName(e) });
             return redirectTo(self, c, "/culture/index", "error=保存失败，详见日志");
         };
         return redirectTo(self, c, "/culture/index", "saved=1");
@@ -116,7 +117,7 @@ pub const CultureController = struct {
             if (e == error.CannotDisableDefaultLanguage) {
                 return redirectTo(self, c, "/culture/index", "error=默认语言不可停用，请先设为其它语言");
             }
-            zzig.Logger.err("[ZDsMallUI] 切换语言状态失败（id={d}，enable={}）：{s}", .{ id, enable, @errorName(e) });
+            log.err("切换语言状态失败（id={d}，enable={}）：{s}", .{ id, enable, @errorName(e) });
             return redirectTo(self, c, "/culture/index", "error=保存失败，详见日志");
         };
         return redirectTo(self, c, "/culture/index", "saved=1");
@@ -187,20 +188,20 @@ pub const CultureController = struct {
                 if (e == error.CannotDisableDefaultLanguage) {
                     return redirectTo(self, c, "/culture/index", "error=默认语言不可停用，请先设为其它语言");
                 }
-                zzig.Logger.err("[ZDsMallUI] 更新语言失败（id={d}）：{s}", .{ id, @errorName(e) });
+                log.err("更新语言失败（id={d}）：{s}", .{ id, @errorName(e) });
                 return redirectTo(self, c, "/culture/index", "error=保存失败，详见日志");
             };
             // 编辑页的「是否默认」现在是真开关：是 → 设为默认（并清掉其它语言的默认标记）；
             // 否 → 不动（默认语言只能靠把另一条设为默认来切换）。
             if (wants_default) {
                 store.makeDefault(id) catch |e| {
-                    zzig.Logger.err("[ZDsMallUI] 设为默认语言失败（id={d}）：{s}", .{ id, @errorName(e) });
+                    log.err("设为默认语言失败（id={d}）：{s}", .{ id, @errorName(e) });
                     return redirectTo(self, c, "/culture/index", "error=保存成功，但设为默认失败，详见日志");
                 };
             }
         } else {
             store.addLanguage(name, display_name, english, language_culture, code, order) catch |e| {
-                zzig.Logger.err("[ZDsMallUI] 新增语言失败（{s}）：{s}", .{ code, @errorName(e) });
+                log.err("新增语言失败（{s}）：{s}", .{ code, @errorName(e) });
                 return redirectTo(self, c, "/culture/index", "error=新增失败（Url 缩写可能已存在）");
             };
             // `addLanguage` 只写核心字段；新增页里填的 旗帜 / 域名 / LCID / 描述 补写一次，
@@ -208,7 +209,7 @@ pub const CultureController = struct {
             if (flag.len > 0 or domain.len > 0 or lcid != 0 or remark.len > 0) {
                 if (store.find(code)) |added| {
                     store.updateLanguage(added.id, name, display_name, english, language_culture, code, enabled, order, flag, domain, lcid, remark) catch |e| {
-                        zzig.Logger.warn("[ZDsMallUI] 新增语言已创建，但补充字段保存失败（{s}）：{s}", .{ code, @errorName(e) });
+                        log.warn("新增语言已创建，但补充字段保存失败（{s}）：{s}", .{ code, @errorName(e) });
                     };
                 }
             }
@@ -246,7 +247,7 @@ pub const CultureController = struct {
                     blocked_default = true;
                 } else {
                     failed = true;
-                    zzig.Logger.warn("[ZDsMallUI] 删除语言失败（id={d}）：{s}", .{ id, @errorName(e) });
+                    log.warn("删除语言失败（id={d}）：{s}", .{ id, @errorName(e) });
                 }
                 continue;
             };
@@ -278,7 +279,7 @@ pub const CultureController = struct {
         const order = std.fmt.parseInt(i32, c.formValue("DisplayOrder") orelse "0", 10) catch 0;
 
         store.addLanguage(name, display_name, english, language_culture, code, order) catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 新增语言失败（{s}）：{s}", .{ code, @errorName(e) });
+            log.err("新增语言失败（{s}）：{s}", .{ code, @errorName(e) });
             return redirectTo(self, c, "/culture/index", "error=新增失败（语言代码可能已存在）");
         };
         return redirectTo(self, c, "/culture/index", "saved=1");
@@ -402,7 +403,7 @@ pub const LanguagesController = struct {
             const text = std.mem.trim(u8, c.formValue(field) orelse "", " \t\r\n");
             if (text.len == 0) continue;
             store.saveResource(culture_id, key, text) catch |e| {
-                zzig.Logger.err("[ZDsMallUI] 保存语言包失败（{s}）：{s}", .{ key, @errorName(e) });
+                log.err("保存语言包失败（{s}）：{s}", .{ key, @errorName(e) });
                 return redirectTo(self, c, "/languages/index", "error=保存失败，详见日志");
             };
             saved += 1;
@@ -413,12 +414,12 @@ pub const LanguagesController = struct {
         const new_value = std.mem.trim(u8, c.formValue("NewValue") orelse "", " \t\r\n");
         if (new_key.len > 0 and new_value.len > 0) {
             store.saveResource(culture_id, new_key, new_value) catch |e| {
-                zzig.Logger.err("[ZDsMallUI] 新增语言包键失败（{s}）：{s}", .{ new_key, @errorName(e) });
+                log.err("新增语言包键失败（{s}）：{s}", .{ new_key, @errorName(e) });
                 return redirectTo(self, c, "/languages/index", "error=新增键失败，详见日志");
             };
             saved += 1;
         }
-        zzig.Logger.info("[ZDsMallUI] 语言包已保存 {d} 条（culture={d}）", .{ saved, culture_id });
+        log.info("语言包已保存 {d} 条（culture={d}）", .{ saved, culture_id });
         return redirectTo(self, c, "/languages/index", "saved=1");
     }
 };
@@ -473,12 +474,12 @@ pub fn saveLanguages(raw: ?*anyopaque, c: *router.Ctx) anyerror!ActionResult {
         const text = std.mem.trim(u8, c.formValue(field) orelse "", " \t\r\n");
         if (text.len == 0) continue;
         store.saveResource(row.id, key, text) catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 保存语言包失败（{s}/{s}）：{s}", .{ row.code, key, @errorName(e) });
+            log.err("保存语言包失败（{s}/{s}）：{s}", .{ row.code, key, @errorName(e) });
             return redirectTo(self, c, "/languages/index", "error=保存失败，详见日志");
         };
         saved += 1;
     }
-    zzig.Logger.info("[ZDsMallUI] 语言包已保存：{s}（{d} 种语言）", .{ key, saved });
+    log.info("语言包已保存：{s}（{d} 种语言）", .{ key, saved });
     return redirectTo(self, c, "/languages/index", "saved=1");
 }
 
@@ -498,7 +499,7 @@ fn deleteResource(raw: ?*anyopaque, c: *router.Ctx) anyerror!ActionResult {
             if (id <= 0) continue;
             const ok = store.removeResourceById(id) catch |e| blk: {
                 failed = true;
-                zzig.Logger.warn("[ZDsMallUI] 删除语言包失败（Id={d}）：{s}", .{ id, @errorName(e) });
+                log.warn("删除语言包失败（Id={d}）：{s}", .{ id, @errorName(e) });
                 break :blk false;
             };
             if (ok) removed += 1 else missing = true;
@@ -516,7 +517,7 @@ fn deleteResource(raw: ?*anyopaque, c: *router.Ctx) anyerror!ActionResult {
     const key = std.mem.trim(u8, c.queryValue("key") orelse "", " \t\r\n");
     if (culture_id <= 0 or key.len == 0) return redirectTo(self, c, "/languages/index", "error=参数无效");
     store.removeResource(culture_id, key) catch |e| {
-        zzig.Logger.err("[ZDsMallUI] 删除语言包失败（{s}）：{s}", .{ key, @errorName(e) });
+        log.err("删除语言包失败（{s}）：{s}", .{ key, @errorName(e) });
         return redirectTo(self, c, "/languages/index", "error=删除失败，详见日志");
     };
     return redirectTo(self, c, "/languages/index", "saved=1");
@@ -535,7 +536,7 @@ pub fn editLanValue(raw: ?*anyopaque, c: *router.Ctx) anyerror!ActionResult {
     if (culture_id <= 0 or lan_key.len == 0) return jsonEnvelope(c, false, 1, "参数无效（cultureId / lanKey）");
 
     store.saveResource(culture_id, lan_key, lan_value) catch |e| {
-        zzig.Logger.err("[ZDsMallUI] 行内保存语言包失败（{s}/{s}）：{s}", .{ lan_key, lan_value, @errorName(e) });
+        log.err("行内保存语言包失败（{s}/{s}）：{s}", .{ lan_key, lan_value, @errorName(e) });
         return jsonEnvelope(c, false, 1, "保存失败，详见日志");
     };
     return jsonEnvelope(c, true, 10000, "保存成功");
@@ -613,13 +614,13 @@ pub fn importResources(raw: ?*anyopaque, c: *router.Ctx) anyerror!ActionResult {
         }
         const value = std.mem.trim(u8, line[comma + 1 ..], "\"");
         store.saveResource(culture_id, key, value) catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 导入语言包失败（第 {d} 行 {s}）：{s}", .{ line_no, key, @errorName(e) });
+            log.err("导入语言包失败（第 {d} 行 {s}）：{s}", .{ line_no, key, @errorName(e) });
             return jsonEnvelope(c, false, 1, "导入失败，详见日志");
         };
         saved += 1;
     }
     if (saved == 0) {
-        zzig.Logger.warn("[ZDsMallUI] 导入语言包：文件里没有可解析的 `LanKey,LanValue` 行（跳过 {d} 行）", .{skipped});
+        log.warn("导入语言包：文件里没有可解析的 `LanKey,LanValue` 行（跳过 {d} 行）", .{skipped});
         return jsonEnvelope(c, false, 1, "没有可导入的行（需要 LanKey,LanValue 两列）");
     }
     const msg = try std.fmt.allocPrint(c.arena, "导入成功：{d} 条", .{saved});

@@ -8,6 +8,7 @@
 //! - 删除前检查是否还有用户在用（`User.RoleID`），有则拒绝并说明数量。
 
 const std = @import("std");
+const log = @import("../../../src/log_tag.zig");
 const zzig = @import("zzig");
 const form = @import("../../../src/deps.zig").form;
 const zcode = @import("zcode");
@@ -41,7 +42,7 @@ pub const RoleController = struct {
         try buildBase(self, &builder, c, "角色权限管理");
 
         const rows = listRoles(self, arena) catch |err| blk: {
-            zzig.Logger.err("[ZDsMallUI] 读取角色失败：{s}", .{@errorName(err)});
+            log.err("读取角色失败：{s}", .{@errorName(err)});
             break :blk @as([]const zzig.web.Value, &.{});
         };
         try builder.list("rows", rows);
@@ -121,7 +122,7 @@ pub const RoleController = struct {
                 else => "保存失败，请查看日志",
             };
             if (err != error.OutOfMemory) {
-                zzig.Logger.warn("[ZDsMallUI] 保存角色失败（id={d}, name={s}）：{s}", .{ id, name, @errorName(err) });
+                log.warn("保存角色失败（id={d}, name={s}）：{s}", .{ id, name, @errorName(err) });
             }
             return renderSaveError(self, c, id, .{ .id = id, .name = name, .sort = sort, .enable = enable, .permission = permission }, message);
         };
@@ -141,7 +142,7 @@ pub const RoleController = struct {
 
         if (id == 0) return .{ .response = try router.Response.redirectAlloc(arena, try std.fmt.allocPrint(arena, "{s}?denied=1", .{back})) };
         const removed = removeRole(self, id) catch |err| {
-            zzig.Logger.warn("[ZDsMallUI] 删除角色失败（Id={d}）：{s}", .{ id, @errorName(err) });
+            log.warn("删除角色失败（Id={d}）：{s}", .{ id, @errorName(err) });
             const flag = switch (err) {
                 error.SystemRoleDelete => "system",
                 error.RoleInUse => "inuse",

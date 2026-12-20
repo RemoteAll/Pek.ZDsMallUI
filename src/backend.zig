@@ -8,6 +8,7 @@
 //! 不要在这里自写散列。
 
 const std = @import("std");
+const log = @import("./log_tag.zig");
 const zzig = @import("zzig");
 const password = @import("password.zig");
 
@@ -272,7 +273,7 @@ pub const AdminBackend = struct {
     pub fn setLanguageId(self: AdminBackend, user_name: []const u8, language_id: i32) void {
         const func = self.vtable.set_language_id orelse return;
         func(self.ptr, user_name, language_id) catch |e| {
-            zzig.Logger.warn("[ZDsMallUI] 保存用户 {s} 的语言偏好失败：{s}", .{ user_name, @errorName(e) });
+            log.warn("保存用户 {s} 的语言偏好失败：{s}", .{ user_name, @errorName(e) });
         };
     }
 };

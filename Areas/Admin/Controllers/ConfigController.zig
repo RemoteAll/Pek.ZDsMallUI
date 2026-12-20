@@ -6,6 +6,7 @@
 //! | `POST /{area}/config/updatebase` | 保存设置（字段名与 C# `ConfigController.UpdateBase` 一致） |
 
 const std = @import("std");
+const log = @import("../../../src/log_tag.zig");
 const zzig = @import("zzig");
 
 const area_mod = @import("../../../src/deps.zig").area;
@@ -50,7 +51,7 @@ pub const ConfigController = struct {
 
         switch (try self.backend.saveSettings(c.arena, c.form)) {
             .err => |message| {
-                zzig.Logger.warn("[ZDsMallUI] 保存站点设置失败：{s}", .{message});
+                log.warn("保存站点设置失败：{s}", .{message});
                 if (admin_area.isAjax(c)) {
                     return .{ .response = try controller_mod.jsonResult(c.arena, 500, message, null) };
                 }
@@ -99,11 +100,11 @@ pub const ConfigController = struct {
         if (c.formValue("wafSecurity") != null) cfg.csrfGuard = formOn(c, "csrfGuard");
 
         waf.applyConfig(cfg) catch |err| {
-            zzig.Logger.err("[ZDsMallUI] 保存安全开关失败（searchBots={} aiBots={} csrf={}）：{s}", .{ cfg.allowSearchBots, cfg.allowAiBots, cfg.csrfGuard, @errorName(err) });
+            log.err("保存安全开关失败（searchBots={} aiBots={} csrf={}）：{s}", .{ cfg.allowSearchBots, cfg.allowAiBots, cfg.csrfGuard, @errorName(err) });
             const message = try std.fmt.allocPrint(c.arena, "保存失败：{s}（详见日志）", .{@errorName(err)});
             return admin_area.renderPrompt(self, c, message, false, null);
         };
-        zzig.Logger.info("[ZDsMallUI] 安全开关已更新：allowSearchBots={} allowAiBots={} csrfGuard={}（用户 {s}）", .{ cfg.allowSearchBots, cfg.allowAiBots, cfg.csrfGuard, admin_area.currentUser(c) });
+        log.info("安全开关已更新：allowSearchBots={} allowAiBots={} csrfGuard={}（用户 {s}）", .{ cfg.allowSearchBots, cfg.allowAiBots, cfg.csrfGuard, admin_area.currentUser(c) });
 
         if (admin_area.isAjax(c)) {
             return .{ .response = try controller_mod.jsonResult(c.arena, 0, "保存成功", null) };

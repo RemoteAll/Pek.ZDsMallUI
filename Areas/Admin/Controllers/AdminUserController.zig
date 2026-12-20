@@ -6,6 +6,7 @@
 //! - 不能删除自己；不能把最后一个「超级管理员」账号删掉/改角色（否则没人能进后台）。
 
 const std = @import("std");
+const log = @import("../../../src/log_tag.zig");
 const zzig = @import("zzig");
 const form = @import("../../../src/deps.zig").form;
 const zcode = @import("zcode");
@@ -38,7 +39,7 @@ pub const AdminUserController = struct {
         try buildBase(self, &builder, c, "管理员管理");
 
         const rows = listUsers(self, arena) catch |err| blk: {
-            zzig.Logger.err("[ZDsMallUI] 读取管理员失败：{s}", .{@errorName(err)});
+            log.err("读取管理员失败：{s}", .{@errorName(err)});
             break :blk @as([]const zzig.web.Value, &.{});
         };
         try builder.list("rows", rows);
@@ -106,7 +107,7 @@ pub const AdminUserController = struct {
                 else => "保存失败，请查看日志",
             };
             if (err != error.OutOfMemory) {
-                zzig.Logger.warn("[ZDsMallUI] 保存管理员失败（id={d}, name={s}）：{s}", .{ input.id, input.name, @errorName(err) });
+                log.warn("保存管理员失败（id={d}, name={s}）：{s}", .{ input.id, input.name, @errorName(err) });
             }
             return renderSaveError(self, c, input, message);
         };
@@ -125,7 +126,7 @@ pub const AdminUserController = struct {
 
         if (id == 0) return .{ .response = try router.Response.redirectAlloc(arena, try std.fmt.allocPrint(arena, "{s}?denied=1", .{back})) };
         _ = removeUser(self, id, admin_area.currentUser(c)) catch |err| {
-            zzig.Logger.warn("[ZDsMallUI] 删除管理员失败（Id={d}）：{s}", .{ id, @errorName(err) });
+            log.warn("删除管理员失败（Id={d}）：{s}", .{ id, @errorName(err) });
             const flag = switch (err) {
                 error.DeleteSelf => "self",
                 error.LastSuperAdmin => "lastsuper",
@@ -325,7 +326,7 @@ fn saveUser(self: *admin_area.AdminArea, input: SaveInput) !void {
     defer if (hashed) |h| self.allocator.free(h);
     if (input.password.len > 0) {
         hashed = deps.password.hash(self.allocator, self.io, input.password) catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 生成口令散列失败（{s}）", .{@errorName(e)});
+            log.err("生成口令散列失败（{s}）", .{@errorName(e)});
             return e;
         };
     }

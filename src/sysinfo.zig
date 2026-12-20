@@ -17,6 +17,7 @@
 //! 「运行时长」不进缓存 —— 用缓存的启动时刻现算，任何时刻刷新都是准的。
 
 const std = @import("std");
+const log = @import("./log_tag.zig");
 const builtin = @import("builtin");
 const zzig = @import("zzig");
 
@@ -191,14 +192,14 @@ pub fn recordStartup(allocator: std.mem.Allocator, io: std.Io, path: []const u8)
             "StartCount = {d}\n",
         .{ info.pid, info.installed_unix, info.started_unix, info.start_count },
     ) catch {
-        zzig.Logger.warn("[ZDsMallUI] 实例记录拼接失败，本次不落盘：{s}", .{path});
+        log.warn("实例记录拼接失败，本次不落盘：{s}", .{path});
         return info;
     };
     defer allocator.free(text);
 
     zzig.fsio.ensureParent(io, path) catch {};
     zzig.fsio.writeFileAtomic(io, allocator, path, text) catch |err| {
-        zzig.Logger.warn("[ZDsMallUI] 实例记录写入失败（{s}）：{s}；安装时间与启动次数本次不持久化", .{ path, @errorName(err) });
+        log.warn("实例记录写入失败（{s}）：{s}；安装时间与启动次数本次不持久化", .{ path, @errorName(err) });
     };
     return info;
 }

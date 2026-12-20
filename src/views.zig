@@ -12,6 +12,7 @@
 //! 默认视图随库内置，可用 [`materializeFor`] 落地后由项目覆盖。
 
 const std = @import("std");
+const log = @import("./log_tag.zig");
 const zzig = @import("zzig");
 
 const area = @import("area.zig");
@@ -64,7 +65,7 @@ pub const Views = struct {
         renderer.setAreasRoot(areas_root);
         renderer.setFallbackArea(area.DEFAULT_AREA);
         registerDefaults(&renderer, area.DEFAULT_AREA) catch |err| {
-            zzig.Logger.warn("[ZDsMallUI] 内置默认视图注册失败（{s}）：后台页面会报「视图不存在」", .{@errorName(err)});
+            log.warn("内置默认视图注册失败（{s}）：后台页面会报「视图不存在」", .{@errorName(err)});
         };
         return .{
             .allocator = allocator,
@@ -91,7 +92,7 @@ pub const Views = struct {
         self.renderer.setAreasRoot(self.areas_root);
         self.renderer.setFallbackArea(area.DEFAULT_AREA);
         registerDefaults(&self.renderer, area.DEFAULT_AREA) catch |err| {
-            zzig.Logger.warn("[ZDsMallUI] 清缓存后重注内置视图失败（{s}）", .{@errorName(err)});
+            log.warn("清缓存后重注内置视图失败（{s}）", .{@errorName(err)});
         };
     }
 

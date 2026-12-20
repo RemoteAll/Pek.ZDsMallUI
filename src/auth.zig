@@ -14,6 +14,7 @@
 //! 只有「明确登出 / 过期 / 被踢线」才拒绝。
 
 const std = @import("std");
+const log = @import("./log_tag.zig");
 const zzig = @import("zzig");
 const perms = @import("pek_zpermissions");
 
@@ -130,7 +131,7 @@ pub const Auth = struct {
         errdefer allocator.free(secret_raw);
 
         const parsed = perms.secret.parse(secret_raw) catch |err| {
-            zzig.Logger.err("[ZDsMallUI] JWT 密钥配置非法（{s}）：{s}", .{ secret_raw, perms.secret.describe(err) });
+            log.err("JWT 密钥配置非法（{s}）：{s}", .{ secret_raw, perms.secret.describe(err) });
             return error.InvalidJwtSecret;
         };
 
@@ -251,7 +252,7 @@ pub const Auth = struct {
         const builder = perms.Builder{ .key = self.secret_key, .algorithm = "HS256" };
         var decoded = builder.validate(arena, token, now) catch |err| {
             // 过期/篡改是高频正常事件，用 debug 级别，避免刷屏
-            zzig.Logger.debug("[ZDsMallUI] 令牌校验失败：{s}", .{perms.jwt.message(err)});
+            log.debug("令牌校验失败：{s}", .{perms.jwt.message(err)});
             return null;
         };
         defer decoded.deinit();
@@ -410,7 +411,7 @@ fn devSecret(allocator: std.mem.Allocator) ![]const u8 {
     const random = source.interface();
     random.bytes(&buffer);
     const hex = std.fmt.bytesToHex(buffer, .lower);
-    zzig.Logger.warn("[ZDsMallUI] 未配置 JWT 密钥：使用进程内随机密钥（重启后旧令牌全部失效，生产请调用 builder.jwtSecret()）", .{});
+    log.warn("未配置 JWT 密钥：使用进程内随机密钥（重启后旧令牌全部失效，生产请调用 builder.jwtSecret()）", .{});
     return std.fmt.allocPrint(allocator, "HS256:{s}", .{hex});
 }
 

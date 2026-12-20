@@ -12,6 +12,7 @@
 //! 登出会把令牌写进吊销表，**同一令牌立即失效**。
 
 const std = @import("std");
+const log = @import("../../../src/log_tag.zig");
 const zzig = @import("zzig");
 
 const area_mod = @import("../../../src/deps.zig").area;
@@ -60,7 +61,7 @@ pub const LoginController = struct {
         // 防爆破：命中封禁则直接回 429（不查库、不耗 CPU 做口令散列）
         if (self.login_guard) |guard| {
             if (guard.retryAfterSeconds(user_name, client_ip, now_ms)) |secs| {
-                zzig.Logger.warn("[ZDsMallUI] 登录被拒（{s}@{s}）：失败次数过多，还需 {d} 秒", .{ user_name, client_ip, secs });
+                log.warn("登录被拒（{s}@{s}）：失败次数过多，还需 {d} 秒", .{ user_name, client_ip, secs });
                 const msg = try std.fmt.allocPrint(c.arena, "尝试次数过多，请 {d} 秒后再试", .{secs});
                 if (admin_area.isAjax(c)) {
                     return .{ .response = try controller_mod.jsonResult(c.arena, 429, msg, null) };
@@ -81,7 +82,7 @@ pub const LoginController = struct {
                 if (self.login_guard) |guard| {
                     guard.recordFailure(user_name, client_ip, now_ms) catch {};
                 }
-                zzig.Logger.warn("[ZDsMallUI] 登录被拒（{s}@{s}）：验证码不正确或已过期", .{ user_name, client_ip });
+                log.warn("登录被拒（{s}@{s}）：验证码不正确或已过期", .{ user_name, client_ip });
                 const msg = "验证码不正确或已过期，请重新输入";
                 if (admin_area.isAjax(c)) {
                     return .{ .response = try controller_mod.jsonResult(c.arena, 400, msg, null) };
@@ -97,7 +98,7 @@ pub const LoginController = struct {
                 // 签发 JWT（未装配鉴权器时跳过，保持纯登录行为）
                 const issued: ?auth_mod.Issued = if (self.auth) |auth|
                     auth.issue(c.arena, user, 0) catch |err| blk: {
-                        zzig.Logger.err("[ZDsMallUI] 登录成功但令牌签发失败（用户 {s}）：{s}", .{ user.user_name, @errorName(err) });
+                        log.err("登录成功但令牌签发失败（用户 {s}）：{s}", .{ user.user_name, @errorName(err) });
                         break :blk null;
                     }
                 else
@@ -144,10 +145,10 @@ pub const LoginController = struct {
             .err => |message| {
                 if (self.login_guard) |guard| {
                     guard.recordFailure(user_name, client_ip, now_ms) catch |e| {
-                        zzig.Logger.err("[ZDsMallUI] 登录失败计数写入失败（{s}@{s}）：{s}", .{ user_name, client_ip, @errorName(e) });
+                        log.err("登录失败计数写入失败（{s}@{s}）：{s}", .{ user_name, client_ip, @errorName(e) });
                     };
                 }
-                zzig.Logger.warn("[ZDsMallUI] 登录失败（{s}@{s}）：{s}", .{ user_name, client_ip, message });
+                log.warn("登录失败（{s}@{s}）：{s}", .{ user_name, client_ip, message });
                 if (admin_area.isAjax(c)) {
                     return .{ .response = try controller_mod.jsonResult(c.arena, 401, message, null) };
                 }
@@ -164,7 +165,7 @@ pub const LoginController = struct {
         if (self.auth) |auth| {
             const had_token = auth.tokenOf(c.req) != null;
             auth.logout(c.req, 0);
-            zzig.Logger.info("[ZDsMallUI] 用户 {s} 退出登录（吊销令牌：{s}）", .{
+            log.info("用户 {s} 退出登录（吊销令牌：{s}）", .{
                 admin_area.currentUser(c),
                 if (had_token) "是" else "无令牌",
             });

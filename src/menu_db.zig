@@ -19,6 +19,7 @@ const zcode = @import("zcode");
 
 const language = @import("language.zig");
 const menu_mod = @import("menu.zig");
+const cache_version = @import("cache_version.zig");
 
 const value = zzig.web.value;
 
@@ -125,6 +126,8 @@ pub fn seedFromRegistry(
         }
         written += 1;
     }
+    // 菜单表被写过 → 派生数据（菜单树 `groups`）的缓存全部失效（见 `cache_version`）。
+    if (written > 0) cache_version.bump();
     return written;
 }
 

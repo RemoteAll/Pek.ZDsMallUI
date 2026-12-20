@@ -13,6 +13,7 @@
 //! 文件解析复用 `zzig.web.StaticFiles`（路径穿越防护 + ETag/304 + 流式发送）。
 
 const std = @import("std");
+const log = @import("../src/log_tag.zig");
 const zzig = @import("zzig");
 
 const ueditor = @import("../src/ueditor/mod.zig");
@@ -180,7 +181,7 @@ pub const UploadController = struct {
 
             // 扩展名白名单（默认只放常用类型；其它类型需显式配置追加）
             if (!isDownloadAllowed(rest, self.allowed_extensions)) {
-                zzig.Logger.warn("[ZDsMallUI] 下载被拒（扩展名不在白名单）：{s}", .{rest});
+                log.warn("下载被拒（扩展名不在白名单）：{s}", .{rest});
                 return router.Response.text(.not_found, "Not Found");
             }
 

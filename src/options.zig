@@ -19,6 +19,7 @@
 //! ```
 
 const std = @import("std");
+const log = @import("./log_tag.zig");
 const zzig = @import("zzig");
 
 const area_mod = @import("area.zig");
@@ -292,7 +293,7 @@ pub const DsMallUi = struct {
     fn seedMenuSlice(self: *DsMallUi, groups: []const menu_mod.Group, items: []const menu_mod.Item) void {
         const st = self.menu_store orelse return;
         const n = menu_db_mod.seedFromRegistry(st, self.allocator, groups, items) catch |err| {
-            zzig.Logger.warn("[ZDsMallUI] 菜单落库失败（继续用内存注册表）：{s}", .{@errorName(err)});
+            log.warn("菜单落库失败（继续用内存注册表）：{s}", .{@errorName(err)});
             return;
         };
         if (n == 0) return;
@@ -418,8 +419,7 @@ pub const DsMallUi = struct {
         }
 
         try app.statics.embedAssets(items.items);
-        zzig.Logger.info(
-            "[ZDsMallUI] 内置静态资源已内嵌下发：{d} 个（图标字体/CSS/JS 不再依赖磁盘副本）",
+        log.info("内置静态资源已内嵌下发：{d} 个（图标字体/CSS/JS 不再依赖磁盘副本）",
             .{items.items.len},
         );
     }
@@ -429,7 +429,7 @@ pub const DsMallUi = struct {
     fn embeddedGzip(self: *DsMallUi, relative: []const u8, data: []const u8) ![]const u8 {
         if (!isCompressible(relative) or data.len < 256) return "";
         const gz = zzig.Http.gzipCompressAlloc(self.allocator, data, .default) catch |err| {
-            zzig.Logger.warn("[ZDsMallUI] 内嵌资源预压缩失败（{s}）：{s}", .{ relative, @errorName(err) });
+            log.warn("内嵌资源预压缩失败（{s}）：{s}", .{ relative, @errorName(err) });
             return "";
         };
         errdefer self.allocator.free(gz);
@@ -522,11 +522,10 @@ fn readProjectModel(allocator: std.mem.Allocator, io: std.Io, candidates: []cons
         tried += 1;
         if (!zzig.fsio.exists(io, path)) continue;
         const text = try zzig.fsio.readFileAlloc(io, allocator, path, 4 * 1024 * 1024);
-        zzig.Logger.info("[ZDsMallUI] 使用项目模型：{s}（{d} 字节）", .{ path, text.len });
+        log.info("使用项目模型：{s}（{d} 字节）", .{ path, text.len });
         return text;
     }
-    zzig.Logger.warn(
-        "[ZDsMallUI] 未找到项目 Model.xml（试过 {d} 个路径，首个 {s}）：只用内置模型，库不会有业务表/语言表",
+    log.warn("未找到项目 Model.xml（试过 {d} 个路径，首个 {s}）：只用内置模型，库不会有业务表/语言表",
         .{ tried, if (candidates.len > 0) candidates[0] else "" },
     );
     return null;
@@ -554,7 +553,7 @@ fn ensureJwtSecret(allocator: std.mem.Allocator, be: *sqlite_backend_mod.SqliteB
     errdefer allocator.free(secret);
 
     try be.putSetting(setting_key, secret);
-    zzig.Logger.info("[ZDsMallUI] 已生成 JWT 密钥并保存到 Setting 表（重启后令牌仍然有效）", .{});
+    log.info("已生成 JWT 密钥并保存到 Setting 表（重启后令牌仍然有效）", .{});
     return secret;
 }
 
@@ -907,8 +906,7 @@ pub const Builder = struct {
                     model_xml,
                     entities,
                 ) catch |e| {
-                    zzig.Logger.err(
-                        "[ZDsMallUI] 数据库连接失败（{s}）：{s} —— 检查 Provider / 主机 / 端口 / 账号 / 库名；" ++
+                    log.err("数据库连接失败（{s}）：{s} —— 检查 Provider / 主机 / 端口 / 账号 / 库名；" ++
                             "不支持的 Provider 也会在这里报（支持 SQLite / MySQL / PostgreSQL / SQLServer 等）",
                         .{ @errorName(e), masked },
                     );
@@ -930,8 +928,7 @@ pub const Builder = struct {
                 // 运维会把它当「改密码不生效 / 数据丢了」的怪 bug，比启动失败更难排查。
                 // 打不开就**直接失败**，原因与修复方向写进日志。
                 const created = sqlite_backend_mod.SqliteBackend.initWithModelEntities(self.allocator, self.io, db_path, model_xml, entities) catch |e| {
-                    zzig.Logger.err(
-                        "[ZDsMallUI] SQLite 后端启动失败（{s}，库 {s}）——拒绝回退内存（内存模式重启即丢账号/密码/设置）。" ++
+                    log.err("SQLite 后端启动失败（{s}，库 {s}）——拒绝回退内存（内存模式重启即丢账号/密码/设置）。" ++
                             "排查：① Linux 是否安装 libsqlite3（apt install libsqlite3-0 / apk add sqlite-libs）；" ++
                             "② 数据目录是否可写；③ 库文件是否损坏",
                         .{ @errorName(e), db_path },
@@ -965,13 +962,13 @@ pub const Builder = struct {
         var languages = language_mod.Store.init(self.allocator, self.io);
         languages.db_path = database_path;
         languages.reload() catch |e| {
-            zzig.Logger.err("[ZDsMallUI] 多语言初始化失败（{s}）：后台语言包/多语言页不可用（按内置文案运行）", .{@errorName(e)});
+            log.err("多语言初始化失败（{s}）：后台语言包/多语言页不可用（按内置文案运行）", .{@errorName(e)});
         };
 
         // 菜单：库自带默认项，项目启动后可继续 `ui.addMenu(...)` 追加
         var menus = menu_mod.Registry.init(self.allocator, self.io);
         menus.addDefaults() catch |e| {
-            zzig.Logger.warn("[ZDsMallUI] 默认菜单注册失败（{s}）：后台菜单可能为空", .{@errorName(e)});
+            log.warn("默认菜单注册失败（{s}）：后台菜单可能为空", .{@errorName(e)});
         };
 
         ui.* = .{
@@ -1029,7 +1026,7 @@ pub const Builder = struct {
                     ui.session_store = created;
                     session_store = created.store();
                 } else |e| {
-                    zzig.Logger.err("[ZDsMallUI] 会话吊销表打开失败（{s}），退回内存（重启后已登出的令牌可能复活）", .{@errorName(e)});
+                    log.err("会话吊销表打开失败（{s}），退回内存（重启后已登出的令牌可能复活）", .{@errorName(e)});
                 }
             }
         }
@@ -1044,7 +1041,7 @@ pub const Builder = struct {
         const jwt_secret = if (self.jwt_secret.len > 0) self.jwt_secret else blk: {
             if (sqlite_backend) |be| {
                 jwt_secret_owned = ensureJwtSecret(self.allocator, be) catch |e| {
-                    zzig.Logger.warn("[ZDsMallUI] 读取/生成持久化 JWT 密钥失败（{s}）：本次仍用进程内随机密钥", .{@errorName(e)});
+                    log.warn("读取/生成持久化 JWT 密钥失败（{s}）：本次仍用进程内随机密钥", .{@errorName(e)});
                     break :blk "";
                 };
                 if (jwt_secret_owned) |secret| break :blk secret;
@@ -1084,10 +1081,10 @@ pub const Builder = struct {
                 ui.menus.groupList(),
                 ui.menus.itemList(),
             ) catch |err| blk: {
-                zzig.Logger.warn("[ZDsMallUI] 菜单写入 Menu 表失败（继续用内存注册表）：{s}", .{@errorName(err)});
+                log.warn("菜单写入 Menu 表失败（继续用内存注册表）：{s}", .{@errorName(err)});
                 break :blk @as(usize, 0);
             };
-            if (seeded > 0) zzig.Logger.info("[ZDsMallUI] 菜单已同步到 Menu 表：{d} 项", .{seeded});
+            if (seeded > 0) log.info("菜单已同步到 Menu 表：{d} 项", .{seeded});
         }
 
         // 图形验证码（可选）：失败 3 次后登录页要求输入，挡住「换 IP 继续撞库」
@@ -1128,8 +1125,7 @@ fn ensureAssetFile(
     if (std.fs.path.dirname(target)) |parent| try zzig.fsio.makePath(io, parent);
     try zzig.fsio.writeFile(io, target, source);
     if (existed) {
-        zzig.Logger.warn(
-            "[ZDsMallUI] 内置静态资源与内置内容不一致（长度 {d} 相同），判定为损坏副本并已重写：{s}",
+        log.warn("内置静态资源与内置内容不一致（长度 {d} 相同），判定为损坏副本并已重写：{s}",
             .{ source.len, target },
         );
     }
@@ -1137,13 +1133,12 @@ fn ensureAssetFile(
     if (zzig.fsio.readFileAlloc(io, allocator, target, source.len) catch null) |check| {
         defer allocator.free(check);
         if (!std.mem.eql(u8, check, source)) {
-            zzig.Logger.err(
-                "[ZDsMallUI] 静态资源写入后回读不一致：{s}（写入 {d} 字节，回读 {d} 字节且内容不同）",
+            log.err("静态资源写入后回读不一致：{s}（写入 {d} 字节，回读 {d} 字节且内容不同）",
                 .{ target, source.len, check.len },
             );
         }
     } else {
-        zzig.Logger.err("[ZDsMallUI] 静态资源写入后无法回读：{s}", .{target});
+        log.err("静态资源写入后无法回读：{s}", .{target});
     }
     return true;
 }
@@ -1266,7 +1261,7 @@ fn writeGzipSibling(
     if (content.len < 256) return;
 
     const gz = zzig.Http.gzipCompressAlloc(allocator, content, .default) catch |err| {
-        zzig.Logger.warn("[ZDsMallUI] 预压缩失败（{s}）：{s}", .{ target, @errorName(err) });
+        log.warn("预压缩失败（{s}）：{s}", .{ target, @errorName(err) });
         return;
     };
     defer allocator.free(gz);
@@ -1672,7 +1667,7 @@ fn loadProjectModelXml(self: *const Builder) ?[]const u8 {
         if (owned[i]) self.allocator.free(candidates[i]);
     };
     return readProjectModel(self.allocator, self.io, candidates[0..count]) catch |e| blk: {
-        zzig.Logger.warn("[ZDsMallUI] 读取项目 Model.xml 失败（{s}），改用内置模型", .{@errorName(e)});
+        log.warn("读取项目 Model.xml 失败（{s}），改用内置模型", .{@errorName(e)});
         break :blk null;
     };
 }
