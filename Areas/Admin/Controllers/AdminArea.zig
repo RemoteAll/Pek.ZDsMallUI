@@ -518,7 +518,8 @@ pub const AdminArea = struct {
         // 内置视图不落盘：换名后把内置源按新区域名重新注册即可立即生效
         // （渲染候选里仍保留 `Admin` 回退，所以注册成哪个名字都不会丢视图）。
         views_mod.registerDefaults(&self.views.renderer, normalized) catch |err| blk: {
-            log.warn("区域 {s} 内置视图注册失败（{s}）：该区域首个请求可能回退到 Admin 视图",
+            log.warn(
+                "区域 {s} 内置视图注册失败（{s}）：该区域首个请求可能回退到 Admin 视图",
                 .{ normalized, @errorName(err) },
             );
             break :blk {};
@@ -1144,6 +1145,69 @@ const STATE_REQ_START = "admin_req_start_us";
 pub fn markRequestStart(c: *router.Ctx) void {
     const text = std.fmt.allocPrint(c.arena, "{d}", .{nowMicros()}) catch return;
     c.setState(STATE_REQ_START, text) catch {};
+}
+
+/// 业务控制器（项目自己的 `Areas/{Area}/Controllers/*.zig`）用的页面守卫 —— **与库内 `guarded` 同口径**。
+///
+/// 库内 `guarded` 绑定库自己的控制器（参数是 `*AdminArea`、返回 `ActionResult`）；
+/// 项目控制器是独立结构（`ArticleController` / `CategoryController` …），
+/// 所以用 comptime 参数接「控制器类型 + 怎么从它拿 `*AdminArea` + 动作函数」。
+///
+/// 做的事（对应库内 `guarded`）：
+/// 1. `markRequestStart`：页面底部「总计/计算/渲染」的计时起点；
+/// 2. 区域名校验：改区域名后旧地址立即 404；
+/// 3. **请求级串行锁 `session_mutex`**：共享长连接 `zcode.Session` 单线程语义，
+///    两个请求同时查表会互相 `resetResults`；
+/// 4. 未登录 → 302 到登录页（带 `returnUrl`）；
+/// 5. `with_rbac = true` 时校页面级 + 动作级权限（`canAccess` / `canAccessAction`）。
+///
+/// `with_rbac` 做成开关的原因：项目现有控制器没有 RBAC，一旦打开，
+/// `Role.Permission` 为空串的非超管账号会被 403（空权限 = 无权限）；
+/// 要先确认/补齐角色权限再开。
+///
+/// 用法（项目侧）：
+/// ```zig
+/// fn guard(comptime action: fn (*ArticleController, *router.Ctx) anyerror!Response) fn (?*anyopaque, *router.Ctx) anyerror!Response {
+///     return admin_area.pageGuard(ArticleController, adminOf, action, false);
+/// }
+/// fn adminOf(controller: *ArticleController) *admin_area.AdminArea { return controller.ui.admin(); }
+/// ```
+pub fn pageGuard(
+    comptime Ctl: type,
+    comptime adminOf: fn (*Ctl) *AdminArea,
+    comptime action: fn (*Ctl, *router.Ctx) anyerror!zzig.web.Response,
+    comptime with_rbac: bool,
+) fn (?*anyopaque, *router.Ctx) anyerror!zzig.web.Response {
+    return struct {
+        // comptime 参数需要在这里显式引用一次，否则报 `unused function parameter`
+        const act = action;
+        const rbac = with_rbac;
+        const admin_of = adminOf;
+
+        fn call(raw: ?*anyopaque, c: *router.Ctx) anyerror!zzig.web.Response {
+            markRequestStart(c);
+            const controller: *Ctl = @ptrCast(@alignCast(raw orelse return error.MissingContext));
+            const area = admin_of(controller);
+            if (!AdminArea.areaMatches(c, area.areaName())) return zzig.web.Response.notFound();
+
+            // 请求级串行化（与库内 `guarded` 一致）：先拿锁再校验（RBAC 也要查库）
+            area.session_mutex.lockUncancelable(area.io);
+            defer area.session_mutex.unlock(area.io);
+            // 标记已持锁：`renderView` 见到就不再重复加锁（否则自死锁）
+            c.setState(SESSION_LOCK_STATE, "1") catch {};
+
+            if (currentUser(c).len == 0) {
+                const login = try area.loginPath(c.arena);
+                const target = try std.fmt.allocPrint(c.arena, "{s}?returnUrl={s}", .{ login, c.req.path });
+                return zzig.web.Response.redirectAlloc(c.arena, target);
+            }
+            if (rbac) {
+                if (!area.canAccess(c)) return forbiddenPage();
+                if (!area.canAccessAction(c)) return forbiddenPage();
+            }
+            return act(controller, c);
+        }
+    }.call;
 }
 
 /// 读本次请求的起点（微秒）；没有打点或值非法时返回 0。
