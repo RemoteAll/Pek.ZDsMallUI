@@ -6,6 +6,7 @@
 const std = @import("std");
 const log = @import("../../../src/log_tag.zig");
 const zzig = @import("zzig");
+const zcode = @import("zcode");
 
 const admin_area = @import("AdminArea.zig");
 const language_mod = @import("../../../src/deps.zig").language;
@@ -633,16 +634,8 @@ fn csvLine(arena: std.mem.Allocator, key: []const u8, value: []const u8) ![]cons
 }
 
 fn csvField(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
-    const needs_quote = std.mem.indexOfAny(u8, text, ",\"\r\n") != null;
-    if (!needs_quote) return text;
-    var parts: std.ArrayList([]const u8) = .empty;
-    try parts.append(arena, "\"");
-    var i: usize = 0;
-    while (i < text.len) : (i += 1) {
-        if (text[i] == '"') try parts.append(arena, "\"\"") else try parts.append(arena, text[i .. i + 1]);
-    }
-    try parts.append(arena, "\"");
-    return std.mem.concat(arena, u8, parts.items);
+    // 统一复用 Pek.ZCode 的导出安全转义（防 CSV 公式注入），不再各自实现一份
+    return zcode.csv.fieldAlloc(arena, text);
 }
 
 /// 大小写不敏感的子串包含（Zig 0.17 的 std.ascii 没有 indexOfIgnoreCase）。
