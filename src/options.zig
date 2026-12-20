@@ -369,6 +369,17 @@ pub const DsMallUi = struct {
 
         try self.upload_controller.mount(app);
         try self.admin_area.mount(app);
+
+        // 内置控制器的菜单是在 `admin_area.mount` 里才写进 `Menu` 表的；`build()` 里的
+        // 权限补种发生在它之前（那一刻 Menu 表只有分组行、没有 Url），生成不出权限串 →
+        // 内置「管理员」角色保持空权限，接上 RBAC 后这类账号访问内置页面（如 languages）全 403。
+        // 这里在菜单落库之后再补种一次（幂等：`ensureAdminRolePermissions` 只补空权限的管理员角色，
+        // 已有权限/`*` 的角色不碰；项目在此之前 `addMenu` 注册的菜单也会一并纳入）。
+        if (self.sqlite_backend_ptr) |be| {
+            var seed_arena = std.heap.ArenaAllocator.init(self.allocator);
+            defer seed_arena.deinit();
+            role_seed.ensureAdminRolePermissions(seed_arena.allocator(), be.dbDal(), be.dbSession(), self.admin_area.tables);
+        }
     }
 
     /// 把内置后台静态资源注册为**嵌入资源**（`StaticFiles` 中嵌入优先于磁盘）。
