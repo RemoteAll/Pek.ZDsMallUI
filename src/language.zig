@@ -1176,3 +1176,33 @@ test "多语言：lang 对象包含全部内置键" {
         try testing.expect(lang.get(entry.key) != null);
     }
 }
+
+// 微基准（只打印不断言）：每个后台页都会调一次 `buildLangObject`，量一下它到底多贵。
+// 生产口径跑 `zig build test -Doptimize=ReleaseFast`。
+test "bench：buildLangObject 每次请求的开销" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var store = Store.init(testing.allocator, testing.io);
+    defer store.deinit();
+    try store.reload();
+    const culture_id = store.defaultLanguage().?.id;
+
+    // 预热快照（第一次会构建 lang_pairs）
+    _ = try store.buildLangObject(arena, culture_id);
+    _ = arena_state.reset(.retain_capacity);
+
+    const rounds: usize = 2000;
+    var sink: usize = 0;
+    const started = zzig.compat.nanoTimestamp();
+    var i: usize = 0;
+    while (i < rounds) : (i += 1) {
+        const lang = try store.buildLangObject(arena, culture_id);
+        sink += lang.object.len;
+        _ = arena_state.reset(.retain_capacity);
+    }
+    const per_ns = @divTrunc(zzig.compat.nanoTimestamp() - started, rounds);
+
+    std.debug.print("\n[bench] buildLangObject {d} ns/次（{d} 键，sink={d}）\n", .{ per_ns, sink / rounds, sink });
+}

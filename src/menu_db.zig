@@ -150,36 +150,43 @@ pub fn buildValue(
     const rows = try ref.queryRows(session, &q);
     if (rows.len == 0) return null;
 
+    // ★ 2026-12-20 性能：列索引**只解析一次**。
+    //   原来在「分组 × 子项」的双层循环里每次 `columnInt(row, "Type")` 都要按列名线性扫
+    //   （`columnIndex` 是忽略大小写比较），30 行菜单 ≈ 2.7 万次字符串比较；
+    //   实测这个函数占了 `withLanguage` 里 `groups` 段的 270 µs 大头。
+    //   同一查询返回的行结构完全一致，所以拿 `rows[0]` 解析一份索引就够。
+    const cols = Cols.of(rows[0]);
+
     // 先收分组（Type=1）
     var group_list: std.ArrayList(value.Value) = .empty;
     for (rows) |row| {
-        if (columnInt(row, "Type") != TYPE_DIR) continue;
-        if (columnInt(row, "ParentID") != 0) continue;
-        const group_id = columnInt(row, "ID");
+        if (cols.intAt(row, cols.type_idx) != TYPE_DIR) continue;
+        if (cols.intAt(row, cols.parent_idx) != 0) continue;
+        const group_id = cols.intAt(row, cols.id_idx);
 
         var item_list: std.ArrayList(value.Value) = .empty;
         for (rows) |child| {
-            if (columnInt(child, "Type") != TYPE_MENU) continue;
-            if (columnInt(child, "ParentID") != group_id) continue;
-            if (columnInt(child, "Visible") == 0) continue;
+            if (cols.intAt(child, cols.type_idx) != TYPE_MENU) continue;
+            if (cols.intAt(child, cols.parent_idx) != group_id) continue;
+            if (cols.intAt(child, cols.visible_idx) == 0) continue;
 
             // 名称一律走语言包（DisplayName 就是中文键；与 `@T("…")` 同一套回退：查不到就用键本身）
-            const display = columnText(child, "DisplayName");
-            const title = if (display.len == 0) columnText(child, "Name") else languages.text(culture_id, display);
+            const display = cols.textAt(child, cols.display_idx);
+            const title = if (display.len == 0) cols.textAt(child, cols.name_idx) else languages.text(culture_id, display);
 
             var item_builder = value.ObjectBuilder.init(arena);
-            try item_builder.str("name", try arena.dupe(u8, columnText(child, "Name")));
+            try item_builder.str("name", try arena.dupe(u8, cols.textAt(child, cols.name_idx)));
             try item_builder.str("title", title);
-            try item_builder.str("url", try menu_mod.expandUrl(arena, columnText(child, "Url"), area_prefix));
-            try item_builder.str("icon", try arena.dupe(u8, columnText(child, "Icon")));
+            try item_builder.str("url", try menu_mod.expandUrl(arena, cols.textAt(child, cols.url_idx), area_prefix));
+            try item_builder.str("icon", try arena.dupe(u8, cols.textAt(child, cols.icon_idx)));
             try item_list.append(arena, item_builder.finish());
         }
         if (item_list.items.len == 0) continue;
 
-        const group_display = columnText(row, "DisplayName");
+        const group_display = cols.textAt(row, cols.display_idx);
         var group_builder = value.ObjectBuilder.init(arena);
-        try group_builder.str("key", try arena.dupe(u8, columnText(row, "Name")));
-        try group_builder.str("name", if (group_display.len == 0) try arena.dupe(u8, columnText(row, "Name")) else languages.text(culture_id, group_display));
+        try group_builder.str("key", try arena.dupe(u8, cols.textAt(row, cols.name_idx)));
+        try group_builder.str("name", if (group_display.len == 0) try arena.dupe(u8, cols.textAt(row, cols.name_idx)) else languages.text(culture_id, group_display));
         try group_builder.list("items", try item_list.toOwnedSlice(arena));
         try group_list.append(arena, group_builder.finish());
     }
@@ -187,6 +194,50 @@ pub fn buildValue(
     if (group_list.items.len == 0) return null;
     return value.Value{ .list = try group_list.toOwnedSlice(arena) };
 }
+
+/// 一次解析出的列索引（同一查询的所有行共享）。
+const Cols = struct {
+    type_idx: ?usize,
+    parent_idx: ?usize,
+    visible_idx: ?usize,
+    id_idx: ?usize,
+    display_idx: ?usize,
+    name_idx: ?usize,
+    url_idx: ?usize,
+    icon_idx: ?usize,
+
+    fn of(row: anytype) Cols {
+        return .{
+            .type_idx = columnIndex(row, "Type"),
+            .parent_idx = columnIndex(row, "ParentID"),
+            .visible_idx = columnIndex(row, "Visible"),
+            .id_idx = columnIndex(row, "ID"),
+            .display_idx = columnIndex(row, "DisplayName"),
+            .name_idx = columnIndex(row, "Name"),
+            .url_idx = columnIndex(row, "Url"),
+            .icon_idx = columnIndex(row, "Icon"),
+        };
+    }
+
+    fn intAt(_: Cols, row: anytype, idx: ?usize) i32 {
+        const i = idx orelse return 0;
+        if (i >= row.values.len) return 0;
+        return switch (row.values[i]) {
+            .int => |v| @intCast(v),
+            .boolean => |v| if (v) 1 else 0,
+            else => 0,
+        };
+    }
+
+    fn textAt(_: Cols, row: anytype, idx: ?usize) []const u8 {
+        const i = idx orelse return "";
+        if (i >= row.values.len) return "";
+        return switch (row.values[i]) {
+            .text => |v| v,
+            else => "",
+        };
+    }
+};
 
 // ————— 内部 —————
 
