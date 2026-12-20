@@ -1159,16 +1159,15 @@ pub fn markRequestStart(c: *router.Ctx) void {
 /// 3. **请求级串行锁 `session_mutex`**：共享长连接 `zcode.Session` 单线程语义，
 ///    两个请求同时查表会互相 `resetResults`；
 /// 4. 未登录 → 302 到登录页（带 `returnUrl`）；
-/// 5. `with_rbac = true` 时校页面级 + 动作级权限（`canAccess` / `canAccessAction`）。
+/// 5. **RBAC 默认就开**（无开关，与库内 `guarded` 一致）：页面级 `canAccess` + 动作级 `canAccessAction`。
 ///
-/// `with_rbac` 做成开关的原因：项目现有控制器没有 RBAC，一旦打开，
-/// `Role.Permission` 为空串的非超管账号会被 403（空权限 = 无权限）；
-/// 要先确认/补齐角色权限再开。
+/// 空权限的内置「管理员」角色由库启动时的 `role_seed.ensureAdminRolePermissions` 补默认权限；
+/// 其它角色（如「普通用户」）空权限 = 无权限，要什么权限去「角色权限管理」里勾。
 ///
 /// 用法（项目侧）：
 /// ```zig
 /// fn guard(comptime action: fn (*ArticleController, *router.Ctx) anyerror!Response) fn (?*anyopaque, *router.Ctx) anyerror!Response {
-///     return admin_area.pageGuard(ArticleController, adminOf, action, false);
+///     return admin_area.pageGuard(ArticleController, adminOf, action);
 /// }
 /// fn adminOf(controller: *ArticleController) *admin_area.AdminArea { return controller.ui.admin(); }
 /// ```
@@ -1176,12 +1175,10 @@ pub fn pageGuard(
     comptime Ctl: type,
     comptime adminOf: fn (*Ctl) *AdminArea,
     comptime action: fn (*Ctl, *router.Ctx) anyerror!zzig.web.Response,
-    comptime with_rbac: bool,
 ) fn (?*anyopaque, *router.Ctx) anyerror!zzig.web.Response {
     return struct {
         // comptime 参数需要在这里显式引用一次，否则报 `unused function parameter`
         const act = action;
-        const rbac = with_rbac;
         const admin_of = adminOf;
 
         fn call(raw: ?*anyopaque, c: *router.Ctx) anyerror!zzig.web.Response {
@@ -1201,10 +1198,9 @@ pub fn pageGuard(
                 const target = try std.fmt.allocPrint(c.arena, "{s}?returnUrl={s}", .{ login, c.req.path });
                 return zzig.web.Response.redirectAlloc(c.arena, target);
             }
-            if (rbac) {
-                if (!area.canAccess(c)) return forbiddenPage();
-                if (!area.canAccessAction(c)) return forbiddenPage();
-            }
+            // RBAC 恒开（无开关）：页面级 + 动作级都要过
+            if (!area.canAccess(c)) return forbiddenPage();
+            if (!area.canAccessAction(c)) return forbiddenPage();
             return act(controller, c);
         }
     }.call;
