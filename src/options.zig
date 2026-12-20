@@ -38,6 +38,7 @@ const login_guard_mod = @import("login_guard.zig");
 const language_mod = @import("language.zig");
 const menu_mod = @import("menu.zig");
 const menu_db_mod = @import("menu_db.zig");
+const role_seed = @import("role_seed.zig");
 const pek_zwaf = @import("pek_zwaf");
 
 /// 默认上传目录名（C# `UploadPath` 默认值同为 `upload`）。
@@ -419,7 +420,8 @@ pub const DsMallUi = struct {
         }
 
         try app.statics.embedAssets(items.items);
-        log.info("内置静态资源已内嵌下发：{d} 个（图标字体/CSS/JS 不再依赖磁盘副本）",
+        log.info(
+            "内置静态资源已内嵌下发：{d} 个（图标字体/CSS/JS 不再依赖磁盘副本）",
             .{items.items.len},
         );
     }
@@ -525,7 +527,8 @@ fn readProjectModel(allocator: std.mem.Allocator, io: std.Io, candidates: []cons
         log.info("使用项目模型：{s}（{d} 字节）", .{ path, text.len });
         return text;
     }
-    log.warn("未找到项目 Model.xml（试过 {d} 个路径，首个 {s}）：只用内置模型，库不会有业务表/语言表",
+    log.warn(
+        "未找到项目 Model.xml（试过 {d} 个路径，首个 {s}）：只用内置模型，库不会有业务表/语言表",
         .{ tried, if (candidates.len > 0) candidates[0] else "" },
     );
     return null;
@@ -906,7 +909,8 @@ pub const Builder = struct {
                     model_xml,
                     entities,
                 ) catch |e| {
-                    log.err("数据库连接失败（{s}）：{s} —— 检查 Provider / 主机 / 端口 / 账号 / 库名；" ++
+                    log.err(
+                        "数据库连接失败（{s}）：{s} —— 检查 Provider / 主机 / 端口 / 账号 / 库名；" ++
                             "不支持的 Provider 也会在这里报（支持 SQLite / MySQL / PostgreSQL / SQLServer 等）",
                         .{ @errorName(e), masked },
                     );
@@ -928,7 +932,8 @@ pub const Builder = struct {
                 // 运维会把它当「改密码不生效 / 数据丢了」的怪 bug，比启动失败更难排查。
                 // 打不开就**直接失败**，原因与修复方向写进日志。
                 const created = sqlite_backend_mod.SqliteBackend.initWithModelEntities(self.allocator, self.io, db_path, model_xml, entities) catch |e| {
-                    log.err("SQLite 后端启动失败（{s}，库 {s}）——拒绝回退内存（内存模式重启即丢账号/密码/设置）。" ++
+                    log.err(
+                        "SQLite 后端启动失败（{s}，库 {s}）——拒绝回退内存（内存模式重启即丢账号/密码/设置）。" ++
                             "排查：① Linux 是否安装 libsqlite3（apt install libsqlite3-0 / apk add sqlite-libs）；" ++
                             "② 数据目录是否可写；③ 库文件是否损坏",
                         .{ @errorName(e), db_path },
@@ -1085,6 +1090,15 @@ pub const Builder = struct {
                 break :blk @as(usize, 0);
             };
             if (seeded > 0) log.info("菜单已同步到 Menu 表：{d} 项", .{seeded});
+
+            // RBAC 默认权限种子：库内语义是「空权限 = 无权限」，不补的话给内置「管理员」角色
+            // 打开 RBAC 后非超管账号会全被 403。只补 `Permission` 为空的内置管理员角色，
+            // 其它角色（如「普通用户」）不动，要什么权限由管理员在「角色权限管理」里勾。
+            {
+                var seed_arena = std.heap.ArenaAllocator.init(self.allocator);
+                defer seed_arena.deinit();
+                role_seed.ensureAdminRolePermissions(seed_arena.allocator(), dal, session, ui.admin_area.tables);
+            }
         }
 
         // 图形验证码（可选）：失败 3 次后登录页要求输入，挡住「换 IP 继续撞库」
@@ -1125,7 +1139,8 @@ fn ensureAssetFile(
     if (std.fs.path.dirname(target)) |parent| try zzig.fsio.makePath(io, parent);
     try zzig.fsio.writeFile(io, target, source);
     if (existed) {
-        log.warn("内置静态资源与内置内容不一致（长度 {d} 相同），判定为损坏副本并已重写：{s}",
+        log.warn(
+            "内置静态资源与内置内容不一致（长度 {d} 相同），判定为损坏副本并已重写：{s}",
             .{ source.len, target },
         );
     }
@@ -1133,7 +1148,8 @@ fn ensureAssetFile(
     if (zzig.fsio.readFileAlloc(io, allocator, target, source.len) catch null) |check| {
         defer allocator.free(check);
         if (!std.mem.eql(u8, check, source)) {
-            log.err("静态资源写入后回读不一致：{s}（写入 {d} 字节，回读 {d} 字节且内容不同）",
+            log.err(
+                "静态资源写入后回读不一致：{s}（写入 {d} 字节，回读 {d} 字节且内容不同）",
                 .{ target, source.len, check.len },
             );
         }
