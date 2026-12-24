@@ -5,6 +5,8 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" name="viewport">
     <title>@Model.title</title>
+    @* SEO：后台/登录页绝不让搜索引擎收录（免路径泄露与低质重复页占索引）；若区域名改过、robots.txt 无法靠路径封禁，这条仍生效。 *@
+    <meta name="robots" content="noindex,nofollow">
     @* 版式复用参考工程 C# `Areas/Admin/Views/Shared/_AdminLayout.cshtml`：
        直接用 `admin.css`（后台皮肤）+ `layui.css`；本库**不自造样式**，页面只用 admin.css 里的类名。 *@
     <link rel="stylesheet" href="~/static/admin/css/admin.css">
